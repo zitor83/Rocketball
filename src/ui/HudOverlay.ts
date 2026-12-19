@@ -1,0 +1,366 @@
+import { MATCH } from '../config/constants';
+import type { InputManager } from '../input/InputManager';
+import type { MatchSnapshot } from '../types/game';
+
+export interface HudCallbacks {
+  onStartMatch: () => void;
+  onRestartMatch: () => void;
+  onToggleCamera: () => void;
+  onTogglePause: () => void;
+  onToggleMute: () => boolean;
+}
+
+export function formatClock(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const whole = safe === 0 ? 0 : Math.ceil(safe);
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export class HudOverlay {
+  private readonly hudLayer: HTMLElement;
+  private readonly scoreBlueEl: HTMLElement;
+  private readonly scoreOrangeEl: HTMLElement;
+  private readonly clockEl: HTMLElement;
+  private readonly camBtn: HTMLButtonElement;
+  private readonly pauseBtn: HTMLButtonElement;
+  private readonly bannerEl: HTMLElement;
+  private readonly bannerTitleEl: HTMLElement;
+  private readonly bannerSubEl: HTMLElement;
+  private readonly touchControlsEl: HTMLElement;
+  private readonly boostValueEl: HTMLElement;
+  private readonly boostFillEl: HTMLElement;
+  private readonly boostBtn: HTMLButtonElement;
+  private readonly jumpBtn: HTMLButtonElement;
+  private readonly joystickZone: HTMLElement;
+  private readonly joystickKnob: HTMLElement;
+
+  private readonly startModal: HTMLElement;
+  private readonly pauseModal: HTMLElement;
+  private readonly finishModal: HTMLElement;
+  private readonly finishTitleEl: HTMLElement;
+  private readonly finishScoreBlueEl: HTMLElement;
+  private readonly finishScoreOrangeEl: HTMLElement;
+  private readonly finishStatsEl: HTMLElement;
+  private readonly muteBtn: HTMLButtonElement;
+
+  private joystickPointerId: number | null = null;
+  private boostPointerId: number | null = null;
+
+  constructor(
+    container: HTMLElement,
+    private readonly input: InputManager,
+    private readonly callbacks: HudCallbacks,
+  ) {
+    this.hudLayer = document.createElement('div');
+    this.hudLayer.className = 'hud-layer';
+    this.hudLayer.innerHTML = `
+      <div class="scoreboard-wrap">
+        <div class="scoreboard">
+          <div class="score-team blue"><span>AZUL</span><span class="score-num" data-blue>0</span></div>
+          <div class="score-clock" data-clock>05:00</div>
+          <div class="score-team orange"><span class="score-num" data-orange>0</span><span>NARANJA</span></div>
+        </div>
+        <div class="top-right-controls">
+          <button type="button" class="icon-btn active" data-cam>🎥 BALÓN</button>
+          <button type="button" class="icon-btn" data-pause>⏸</button>
+        </div>
+      </div>
+
+      <div class="center-banner hidden" data-banner>
+        <h2 class="banner-title" data-banner-title></h2>
+        <div class="banner-sub" data-banner-sub></div>
+      </div>
+
+      <div class="touch-controls" data-touch-controls>
+        <div class="joystick-zone" data-joystick>
+          <div class="joystick-base">
+            <div class="joystick-knob" data-knob></div>
+          </div>
+        </div>
+        <div class="right-actions">
+          <button type="button" class="action-btn jump-btn" data-jump>
+            <span>⬆️</span>
+            <span>SALTO</span>
+          </button>
+          <button type="button" class="action-btn boost-btn" data-boost>
+            <div class="boost-fill-bar" data-boost-fill></div>
+            <span class="boost-value" data-boost-value>33</span>
+            <span class="boost-label">TURBO</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.scoreBlueEl = this.hudLayer.querySelector('[data-blue]')!;
+    this.scoreOrangeEl = this.hudLayer.querySelector('[data-orange]')!;
+    this.clockEl = this.hudLayer.querySelector('[data-clock]')!;
+    this.camBtn = this.hudLayer.querySelector('[data-cam]')!;
+    this.pauseBtn = this.hudLayer.querySelector('[data-pause]')!;
+    this.bannerEl = this.hudLayer.querySelector('[data-banner]')!;
+    this.bannerTitleEl = this.hudLayer.querySelector('[data-banner-title]')!;
+    this.bannerSubEl = this.hudLayer.querySelector('[data-banner-sub]')!;
+    this.touchControlsEl = this.hudLayer.querySelector('[data-touch-controls]')!;
+    this.boostValueEl = this.hudLayer.querySelector('[data-boost-value]')!;
+    this.boostFillEl = this.hudLayer.querySelector('[data-boost-fill]')!;
+    this.boostBtn = this.hudLayer.querySelector('[data-boost]')!;
+    this.jumpBtn = this.hudLayer.querySelector('[data-jump]')!;
+    this.joystickZone = this.hudLayer.querySelector('[data-joystick]')!;
+    this.joystickKnob = this.hudLayer.querySelector('[data-knob]')!;
+
+    // Start Modal
+    this.startModal = document.createElement('div');
+    this.startModal.className = 'modal-overlay';
+    this.startModal.innerHTML = `
+      <div class="modal-card">
+        <h1 class="modal-title">ROCKETBALL</h1>
+        <p class="modal-subtitle">Partido clásico 3 contra 3 de 5 minutos contra la máquina, listo para móvil, tablet o mando Bluetooth.</p>
+        <div class="controls-summary">
+          <span class="controls-pill">🕹️ Joystick izq. / WASD</span>
+          <span class="controls-pill">🚀 Turbo (Shift / R1)</span>
+          <span class="controls-pill">⬆️ Salto y Flip (Espacio / ✕)</span>
+          <span class="controls-pill">🎥 Cámara (C / △)</span>
+        </div>
+        <button type="button" class="primary-btn" data-start>¡JUGAR PARTIDO 3 vs 3!</button>
+      </div>
+    `;
+
+    // Pause Modal
+    this.pauseModal = document.createElement('div');
+    this.pauseModal.className = 'modal-overlay hidden';
+    this.pauseModal.innerHTML = `
+      <div class="modal-card">
+        <h2 class="modal-title">PAUSA</h2>
+        <button type="button" class="primary-btn" data-resume>Reanudar partido</button>
+        <button type="button" class="secondary-btn" data-restart-pause>Reiniciar partido</button>
+        <button type="button" class="secondary-btn" data-mute>Sonido: SÍ</button>
+      </div>
+    `;
+    this.muteBtn = this.pauseModal.querySelector('[data-mute]')!;
+
+    // Finish Modal
+    this.finishModal = document.createElement('div');
+    this.finishModal.className = 'modal-overlay hidden';
+    this.finishModal.innerHTML = `
+      <div class="modal-card">
+        <h2 class="modal-title" data-finish-title>¡VICTORIA!</h2>
+        <div class="final-score-row">
+          <span class="final-score-blue" data-finish-blue>0</span>
+          <span>-</span>
+          <span class="final-score-orange" data-finish-orange>0</span>
+        </div>
+        <p class="modal-subtitle" data-finish-stats></p>
+        <button type="button" class="primary-btn" data-restart-finish>JUGAR OTRA VEZ</button>
+      </div>
+    `;
+    this.finishTitleEl = this.finishModal.querySelector('[data-finish-title]')!;
+    this.finishScoreBlueEl = this.finishModal.querySelector('[data-finish-blue]')!;
+    this.finishScoreOrangeEl = this.finishModal.querySelector('[data-finish-orange]')!;
+    this.finishStatsEl = this.finishModal.querySelector('[data-finish-stats]')!;
+
+    // Orientation notice for portrait phones
+    const portraitWarn = document.createElement('div');
+    portraitWarn.className = 'portrait-warning';
+    portraitWarn.innerHTML = `
+      <div class="portrait-warning-icon">📱↻</div>
+      <h2>Gira el dispositivo en horizontal</h2>
+      <p>Así verás todo el estadio 3D y podrás usar los controles con los dos pulgares.</p>
+    `;
+
+    container.appendChild(this.hudLayer);
+    container.appendChild(this.startModal);
+    container.appendChild(this.pauseModal);
+    container.appendChild(this.finishModal);
+    container.appendChild(portraitWarn);
+
+    this.bindEvents();
+  }
+
+  private bindEvents(): void {
+    this.startModal.querySelector('[data-start]')?.addEventListener('click', () => {
+      this.callbacks.onStartMatch();
+    });
+    this.pauseModal.querySelector('[data-resume]')?.addEventListener('click', () => {
+      this.callbacks.onTogglePause();
+    });
+    this.pauseModal.querySelector('[data-restart-pause]')?.addEventListener('click', () => {
+      this.callbacks.onRestartMatch();
+    });
+    this.finishModal.querySelector('[data-restart-finish]')?.addEventListener('click', () => {
+      this.callbacks.onRestartMatch();
+    });
+    this.muteBtn.addEventListener('click', () => {
+      const muted = this.callbacks.onToggleMute();
+      this.muteBtn.textContent = muted ? 'Sonido: NO' : 'Sonido: SÍ';
+    });
+
+    this.camBtn.addEventListener('click', () => this.callbacks.onToggleCamera());
+    this.pauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
+
+    // Multi-touch Joystick
+    const updateStickFromEvent = (e: PointerEvent) => {
+      const rect = this.joystickZone.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const maxR = Math.max(24, rect.width / 2 - 22);
+      const dx = e.clientX - cx;
+      const dy = e.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      const clampedDist = Math.min(dist, maxR);
+      const nx = dist > 0 ? (dx / dist) * (clampedDist / maxR) : 0;
+      const ny = dist > 0 ? (dy / dist) * (clampedDist / maxR) : 0;
+
+      this.joystickKnob.style.transform = `translate3d(${nx * maxR}px, ${ny * maxR}px, 0)`;
+      // Screen Y goes down; drive Y goes up
+      this.input.setTouchStick(nx, -ny);
+    };
+
+    const resetStick = () => {
+      this.joystickPointerId = null;
+      this.joystickKnob.style.transform = 'translate3d(0, 0, 0)';
+      this.input.setTouchStick(0, 0);
+    };
+
+    this.joystickZone.addEventListener('pointerdown', (e) => {
+      if (this.joystickPointerId !== null) return;
+      this.joystickPointerId = e.pointerId;
+      this.joystickZone.setPointerCapture?.(e.pointerId);
+      updateStickFromEvent(e);
+    });
+    this.joystickZone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.joystickPointerId) return;
+      updateStickFromEvent(e);
+    });
+    this.joystickZone.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this.joystickPointerId) return;
+      resetStick();
+    });
+    this.joystickZone.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this.joystickPointerId) return;
+      resetStick();
+    });
+
+    // Multi-touch Boost button
+    const releaseBoost = () => {
+      this.boostPointerId = null;
+      this.boostBtn.classList.remove('pressed');
+      this.input.setTouchBoost(false);
+    };
+
+    this.boostBtn.addEventListener('pointerdown', (e) => {
+      if (this.boostPointerId !== null) return;
+      this.boostPointerId = e.pointerId;
+      this.boostBtn.setPointerCapture?.(e.pointerId);
+      this.boostBtn.classList.add('pressed');
+      this.input.setTouchBoost(true);
+    });
+    this.boostBtn.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this.boostPointerId) return;
+      releaseBoost();
+    });
+    this.boostBtn.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this.boostPointerId) return;
+      releaseBoost();
+    });
+
+    // Multi-touch Jump button
+    this.jumpBtn.addEventListener('pointerdown', () => {
+      this.jumpBtn.classList.add('pressed');
+      this.input.triggerTouchJump();
+    });
+    const releaseJump = () => this.jumpBtn.classList.remove('pressed');
+    this.jumpBtn.addEventListener('pointerup', releaseJump);
+    this.jumpBtn.addEventListener('pointercancel', releaseJump);
+  }
+
+  render(snapshot: MatchSnapshot, playerBoost: number): void {
+    this.scoreBlueEl.textContent = String(snapshot.scoreBlue);
+    this.scoreOrangeEl.textContent = String(snapshot.scoreOrange);
+
+    if (snapshot.isOvertime) {
+      this.clockEl.textContent = `+${formatClock(snapshot.overtimeElapsedSec)}`;
+      this.clockEl.className = 'score-clock overtime';
+    } else {
+      this.clockEl.textContent = formatClock(snapshot.timeRemainingSec);
+      const isDanger =
+        snapshot.phase === 'PLAYING' &&
+        snapshot.timeRemainingSec <= MATCH.finalCountdownWarningSec;
+      this.clockEl.className = isDanger ? 'score-clock danger' : 'score-clock';
+    }
+
+    this.camBtn.textContent = snapshot.ballCamEnabled ? '🎥 BALÓN' : '🎥 COCHE';
+    this.camBtn.classList.toggle('active', snapshot.ballCamEnabled);
+
+    const roundedBoost = Math.round(Math.max(0, Math.min(100, playerBoost)));
+    this.boostValueEl.textContent = String(roundedBoost);
+    this.boostFillEl.style.height = `${roundedBoost}%`;
+
+    const showTouch =
+      snapshot.phase === 'PLAYING' ||
+      snapshot.phase === 'OVERTIME' ||
+      snapshot.phase === 'KICKOFF' ||
+      snapshot.phase === 'GOAL_SCORED';
+    this.touchControlsEl.classList.toggle('hidden', !showTouch || snapshot.isPaused);
+
+    // Modals
+    this.startModal.classList.toggle('hidden', snapshot.phase !== 'MENU');
+    this.pauseModal.classList.toggle('hidden', !snapshot.isPaused);
+    this.finishModal.classList.toggle('hidden', snapshot.phase !== 'FINISHED');
+
+    if (snapshot.phase === 'FINISHED') {
+      const blueWon = snapshot.scoreBlue > snapshot.scoreOrange;
+      this.finishTitleEl.textContent = blueWon ? '¡VICTORIA!' : 'FIN DEL PARTIDO';
+      this.finishScoreBlueEl.textContent = String(snapshot.scoreBlue);
+      this.finishScoreOrangeEl.textContent = String(snapshot.scoreOrange);
+      this.finishStatsEl.textContent =
+        snapshot.humanGoals > 0
+          ? `Goles marcados por Lucas: ${snapshot.humanGoals}`
+          : 'Buen partido. ¡A por la revancha!';
+    }
+
+    // Center Banners
+    let showBanner = false;
+    let title = '';
+    let sub = '';
+    let colorClass = '';
+
+    if (snapshot.phase === 'KICKOFF') {
+      showBanner = true;
+      title = String(snapshot.countdownValue);
+      sub = snapshot.isOvertime ? '¡PRÓRROGA! GOL DE ORO' : '¡PREPÁRATE!';
+      colorClass = snapshot.isOvertime ? 'gold' : '';
+    } else if (snapshot.phase === 'GOAL_SCORED') {
+      showBanner = true;
+      if (snapshot.lastScorerTeam === 'blue') {
+        title = snapshot.lastGoalByHuman ? '¡GOL DE LUCAS!' : '¡GOL AZUL!';
+        colorClass = 'blue';
+      } else {
+        title = '¡GOL NARANJA!';
+        colorClass = 'orange';
+      }
+      sub = snapshot.isOvertime ? '¡GOL DE ORO!' : `${snapshot.scoreBlue} - ${snapshot.scoreOrange}`;
+    } else if (
+      snapshot.phase === 'PLAYING' &&
+      snapshot.timeRemainingSec > 0 &&
+      snapshot.timeRemainingSec <= MATCH.finalCountdownWarningSec
+    ) {
+      showBanner = true;
+      title = String(Math.ceil(snapshot.timeRemainingSec));
+      sub = 'ÚLTIMOS SEGUNDOS';
+      colorClass = 'orange';
+    } else if (snapshot.phase === 'PLAYING' && snapshot.timeRemainingSec === 0) {
+      showBanner = true;
+      title = '00:00';
+      sub = '¡EL BALÓN SIGUE EN EL AIRE!';
+      colorClass = 'gold';
+    }
+
+    this.bannerEl.classList.toggle('hidden', !showBanner || snapshot.isPaused);
+    if (showBanner) {
+      this.bannerTitleEl.textContent = title;
+      this.bannerTitleEl.className = `banner-title ${colorClass}`.trim();
+      this.bannerSubEl.textContent = sub;
+    }
+  }
+}

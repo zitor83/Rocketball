@@ -12,7 +12,7 @@ export interface MatchCallbacks {
 
 export class MatchController {
   private phase: MatchPhase = 'MENU';
-  private timeRemainingSec = MATCH.durationSec;
+  private timeRemainingSec: number = MATCH.durationSec;
   private overtimeElapsedSec = 0;
   private isOvertime = false;
   private isPaused = false;
