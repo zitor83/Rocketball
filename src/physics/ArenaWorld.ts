@@ -52,7 +52,7 @@ export class ArenaWorld {
     this.world.addContactMaterial(
       new CANNON.ContactMaterial(this.carMaterial, this.stadiumMaterial, {
         restitution: 0.05,
-        friction: 0.08,
+        friction: 0.0,
       }),
     );
 
