@@ -47,6 +47,9 @@ export class HudOverlay {
 
   private joystickPointerId: number | null = null;
   private boostPointerId: number | null = null;
+  private jumpPointerId: number | null = null;
+  private unbindReset: (() => void) | null = null;
+  private touchControlsVisible = false;
 
   constructor(
     container: HTMLElement,
@@ -177,7 +180,22 @@ export class HudOverlay {
     this.bindEvents();
   }
 
+  resetTouchControls(): void {
+    this.joystickPointerId = null;
+    this.boostPointerId = null;
+    this.jumpPointerId = null;
+    this.joystickKnob.style.transform = 'translate3d(0, 0, 0)';
+    this.boostBtn.classList.remove('pressed');
+    this.jumpBtn.classList.remove('pressed');
+  }
+
+  dispose(): void {
+    this.unbindReset?.();
+    this.unbindReset = null;
+  }
+
   private bindEvents(): void {
+    this.unbindReset = this.input.onReset(() => this.resetTouchControls());
     this.startModal.querySelector('[data-start]')?.addEventListener('click', () => {
       this.callbacks.onStartMatch();
     });
@@ -240,6 +258,10 @@ export class HudOverlay {
       if (e.pointerId !== this.joystickPointerId) return;
       resetStick();
     });
+    this.joystickZone.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId !== this.joystickPointerId) return;
+      resetStick();
+    });
 
     // Multi-touch Boost button
     const releaseBoost = () => {
@@ -263,15 +285,35 @@ export class HudOverlay {
       if (e.pointerId !== this.boostPointerId) return;
       releaseBoost();
     });
+    this.boostBtn.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId !== this.boostPointerId) return;
+      releaseBoost();
+    });
 
     // Multi-touch Jump button
-    this.jumpBtn.addEventListener('pointerdown', () => {
+    const releaseJump = () => {
+      this.jumpPointerId = null;
+      this.jumpBtn.classList.remove('pressed');
+    };
+    this.jumpBtn.addEventListener('pointerdown', (e) => {
+      if (this.jumpPointerId !== null) return;
+      this.jumpPointerId = e.pointerId;
+      this.jumpBtn.setPointerCapture?.(e.pointerId);
       this.jumpBtn.classList.add('pressed');
       this.input.triggerTouchJump();
     });
-    const releaseJump = () => this.jumpBtn.classList.remove('pressed');
-    this.jumpBtn.addEventListener('pointerup', releaseJump);
-    this.jumpBtn.addEventListener('pointercancel', releaseJump);
+    this.jumpBtn.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this.jumpPointerId) return;
+      releaseJump();
+    });
+    this.jumpBtn.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this.jumpPointerId) return;
+      releaseJump();
+    });
+    this.jumpBtn.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId !== this.jumpPointerId) return;
+      releaseJump();
+    });
   }
 
   render(snapshot: MatchSnapshot, playerBoost: number): void {
@@ -297,11 +339,16 @@ export class HudOverlay {
     this.boostFillEl.style.height = `${roundedBoost}%`;
 
     const showTouch =
-      snapshot.phase === 'PLAYING' ||
-      snapshot.phase === 'OVERTIME' ||
-      snapshot.phase === 'KICKOFF' ||
-      snapshot.phase === 'GOAL_SCORED';
-    this.touchControlsEl.classList.toggle('hidden', !showTouch || snapshot.isPaused);
+      (snapshot.phase === 'PLAYING' ||
+        snapshot.phase === 'OVERTIME' ||
+        snapshot.phase === 'KICKOFF' ||
+        snapshot.phase === 'GOAL_SCORED') &&
+      !snapshot.isPaused;
+    if (this.touchControlsVisible && !showTouch) {
+      this.input.resetAllInputs();
+    }
+    this.touchControlsVisible = showTouch;
+    this.touchControlsEl.classList.toggle('hidden', !showTouch);
 
     // Modals
     this.startModal.classList.toggle('hidden', snapshot.phase !== 'MENU');

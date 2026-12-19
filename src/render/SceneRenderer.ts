@@ -342,6 +342,51 @@ export class SceneRenderer {
     rightRail.position.set(hw, 0.45, 0);
     this.scene.add(leftRail, rightRail);
 
+    // Visual 45-degree corner chamfers matching physics colliders
+    const c = ARENA.cornerChamfer;
+    const cornerLen = Math.hypot(c, c);
+    const cornerGeo = new THREE.PlaneGeometry(cornerLen, h);
+    const cornerMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const cornerConfigs: Array<[number, number, number]> = [
+      [-hw + c / 2, -hl + c / 2, Math.PI / 4],
+      [hw - c / 2, -hl + c / 2, -Math.PI / 4],
+      [-hw + c / 2, hl - c / 2, -Math.PI / 4],
+      [hw - c / 2, hl - c / 2, Math.PI / 4],
+    ];
+    for (const [cx, cz, ry] of cornerConfigs) {
+      const panel = new THREE.Mesh(cornerGeo, cornerMat);
+      panel.position.set(cx, h / 2, cz);
+      panel.rotation.y = ry;
+      this.scene.add(panel);
+    }
+
+    // Visual 45-degree lower side ramps matching physics floor chamfer
+    const fc = ARENA.floorChamfer;
+    const rampW = Math.hypot(fc, fc);
+    const rampGeo = new THREE.PlaneGeometry(rampW, ARENA.length - c * 2);
+    const rampMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const leftRamp = new THREE.Mesh(rampGeo, rampMat);
+    leftRamp.rotation.x = -Math.PI / 2;
+    leftRamp.rotation.y = -Math.PI / 4;
+    leftRamp.position.set(-hw + fc / 2, fc / 2, 0);
+    const rightRamp = new THREE.Mesh(rampGeo, rampMat);
+    rightRamp.rotation.x = -Math.PI / 2;
+    rightRamp.rotation.y = Math.PI / 4;
+    rightRamp.position.set(hw - fc / 2, fc / 2, 0);
+    this.scene.add(leftRamp, rightRamp);
+
     // Goal frames & translucent back nets
     for (const team of ['blue', 'orange'] as Team[]) {
       const sign = team === 'blue' ? -1 : 1;

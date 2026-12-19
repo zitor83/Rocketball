@@ -43,6 +43,7 @@ export class InputManager {
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onResetBound: () => void;
   private readonly onVisibilityBound: () => void;
+  private readonly resetListeners = new Set<() => void>();
 
   constructor() {
     this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
@@ -58,7 +59,7 @@ export class InputManager {
       window.addEventListener('keydown', this.onKeyDownBound);
       window.addEventListener('keyup', this.onKeyUpBound);
       window.addEventListener('blur', this.onResetBound);
-      window.addEventListener('pointercancel', this.onResetBound);
+      window.addEventListener('pagehide', this.onResetBound);
       document.addEventListener('visibilitychange', this.onVisibilityBound);
     }
   }
@@ -100,6 +101,11 @@ export class InputManager {
     this.pendingTouchJump = true;
   }
 
+  onReset(listener: () => void): () => void {
+    this.resetListeners.add(listener);
+    return () => this.resetListeners.delete(listener);
+  }
+
   resetAllInputs(): void {
     this.keys.clear();
     this.touchStickX = 0;
@@ -109,6 +115,9 @@ export class InputManager {
     this.pendingKeyJump = false;
     this.pendingCameraToggle = false;
     this.pendingPauseToggle = false;
+    for (const listener of this.resetListeners) {
+      listener();
+    }
   }
 
   private readGamepad(): {
@@ -220,11 +229,12 @@ export class InputManager {
   }
 
   dispose(): void {
+    this.resetListeners.clear();
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDownBound);
       window.removeEventListener('keyup', this.onKeyUpBound);
       window.removeEventListener('blur', this.onResetBound);
-      window.removeEventListener('pointercancel', this.onResetBound);
+      window.removeEventListener('pagehide', this.onResetBound);
       document.removeEventListener('visibilitychange', this.onVisibilityBound);
     }
   }

@@ -205,14 +205,43 @@ export class ArenaWorld {
     );
   }
 
-  step(elapsedSeconds: number): number {
+  step(elapsedSeconds: number, onSubstepGoal?: (team: Team) => void): number {
     const clamped = Math.max(0, Math.min(elapsedSeconds, MAX_FRAME_DT));
     if (clamped === 0) {
       return 0;
     }
-    this.world.step(FIXED_DT, clamped, MAX_SUBSTEPS);
-    this.clampBallVelocity();
-    this.clampBallInsideSafetyBox();
+
+    // Run explicit FIXED_DT substeps so fast shots cannot enter and bounce out undetected between frames
+    let remaining = clamped;
+    let steps = 0;
+    let goalReported = false;
+    while (remaining >= FIXED_DT - 1e-6 && steps < MAX_SUBSTEPS) {
+      this.world.step(FIXED_DT);
+      this.clampBallVelocity();
+      this.clampBallInsideSafetyBox();
+      if (!goalReported && onSubstepGoal) {
+        const scorer = detectGoal(this.ballBody.position);
+        if (scorer !== null) {
+          goalReported = true;
+          onSubstepGoal(scorer);
+        }
+      }
+      remaining -= FIXED_DT;
+      steps += 1;
+    }
+
+    if (steps === 0) {
+      this.world.step(FIXED_DT, clamped, MAX_SUBSTEPS);
+      this.clampBallVelocity();
+      this.clampBallInsideSafetyBox();
+      if (onSubstepGoal) {
+        const scorer = detectGoal(this.ballBody.position);
+        if (scorer !== null) {
+          onSubstepGoal(scorer);
+        }
+      }
+    }
+
     return clamped;
   }
 

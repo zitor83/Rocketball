@@ -55,6 +55,15 @@ export class BotTeamCoordinator {
     return inputs;
   }
 
+  reset(): void {
+    this.roles.clear();
+    this.stuckTimers.clear();
+    this.reverseTimers.clear();
+    this.reverseSteer.clear();
+    this.flipCooldowns.clear();
+    this.roleTimer = ROLE_REFRESH_SEC;
+  }
+
   getAssignedRoles(): Map<string, AIRole> {
     return new Map(this.roles);
   }

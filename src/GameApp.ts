@@ -1,6 +1,6 @@
 import { BotTeamCoordinator } from './ai/BotAI';
 import { SoundFX } from './audio/SoundFX';
-import { KICKOFF_SLOTS } from './config/constants';
+import { FIXED_DT, KICKOFF_SLOTS, MAX_FRAME_DT, MAX_SUBSTEPS } from './config/constants';
 import { BoostSystem } from './gameplay/BoostSystem';
 import { MatchController } from './gameplay/MatchController';
 import { InputManager } from './input/InputManager';
@@ -26,6 +26,8 @@ export class GameApp {
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
+  private simAccumulator = 0;
+  private prevPhase = 'MENU';
   private readonly onResizeBound: () => void;
 
   constructor(private readonly root: HTMLElement) {
@@ -118,6 +120,8 @@ export class GameApp {
     this.sfx.unlock();
     this.requestFullscreenIfPossible();
     this.input.resetAllInputs();
+    this.ai.reset();
+    this.simAccumulator = 0;
     this.match.startMatch();
     this.cameraRig.reset(this.humanCar.yaw);
   }
@@ -147,60 +151,101 @@ export class GameApp {
   }
 
   tickSimulation(dt: number): MatchSnapshot {
+    const safeDt = Math.max(0, Math.min(dt, MAX_FRAME_DT));
     const humanInput = this.input.poll(
       () => this.toggleCamera(),
       () => this.togglePause(),
     );
 
     const beforeSnap = this.match.getSnapshot();
-    const canMove = this.match.canCarsMove();
+    if (beforeSnap.phase === 'KICKOFF' && this.prevPhase !== 'KICKOFF') {
+      this.ai.reset();
+    }
+    this.prevPhase = beforeSnap.phase;
 
     if (!beforeSnap.isPaused && beforeSnap.phase !== 'MENU' && beforeSnap.phase !== 'FINISHED') {
-      const carStates = this.cars.map((c) => c.getState());
-      const ballState = this.arena.getBallState();
-      const padStates = this.boostSystem.getPads();
+      this.simAccumulator += safeDt;
+      let steps = 0;
+      let pendingJump = humanInput.jumpPressed;
 
-      const botInputs = this.ai.updateRolesAndComputeInputs(carStates, ballState, padStates, dt);
-      const assignedRoles = this.ai.getAssignedRoles();
+      while (this.simAccumulator >= FIXED_DT - 1e-6 && steps < MAX_SUBSTEPS) {
+        const snapNow = this.match.getSnapshot();
+        const canMove = this.match.canCarsMove();
+        if (snapNow.isPaused || snapNow.phase === 'FINISHED') break;
 
-      if (canMove && humanInput.jumpPressed) {
-        this.sfx.playJump();
-      }
+        if (canMove) {
+          const carStates = this.cars.map((c) => c.getState());
+          const ballState = this.arena.getBallState();
+          const padStates = this.boostSystem.getPads();
+          const botInputs = this.ai.updateRolesAndComputeInputs(
+            carStates,
+            ballState,
+            padStates,
+            FIXED_DT,
+          );
+          const assignedRoles = this.ai.getAssignedRoles();
 
-      for (const car of this.cars) {
-        car.role = assignedRoles.get(car.id) ?? car.role;
-        const cmd = car.isHuman
-          ? humanInput
-          : (botInputs.get(car.id) ?? {
-              throttle: 0,
-              steer: 0,
-              jumpPressed: false,
-              boostHeld: false,
-            });
-        car.update(cmd, dt, canMove);
-      }
-
-      this.arena.step(dt);
-      if (canMove) {
-        this.boostSystem.update(this.cars, dt, (car, isBig) => {
-          if (car.isHuman) {
-            this.sfx.playBoostPickup(isBig);
+          if (pendingJump) {
+            this.sfx.playJump();
           }
-        });
+
+          const stepHumanInput = { ...humanInput, jumpPressed: pendingJump };
+          pendingJump = false;
+
+          for (const car of this.cars) {
+            car.role = assignedRoles.get(car.id) ?? car.role;
+            const cmd = car.isHuman
+              ? stepHumanInput
+              : (botInputs.get(car.id) ?? {
+                  throttle: 0,
+                  steer: 0,
+                  jumpPressed: false,
+                  boostHeld: false,
+                });
+            car.update(cmd, FIXED_DT, true);
+          }
+
+          this.arena.step(FIXED_DT);
+          this.boostSystem.update(this.cars, FIXED_DT, (car, isBig) => {
+            if (car.isHuman) {
+              this.sfx.playBoostPickup(isBig);
+            }
+          });
+        } else {
+          // Kickoff countdown: freeze cars and never advance AI stuck timers
+          for (const car of this.cars) {
+            car.update(
+              { throttle: 0, steer: 0, jumpPressed: false, boostHeld: false },
+              FIXED_DT,
+              false,
+            );
+          }
+        }
+
+        this.match.update(FIXED_DT);
+        if (this.match.getSnapshot().phase === 'KICKOFF' && this.prevPhase !== 'KICKOFF') {
+          this.ai.reset();
+        }
+        this.prevPhase = this.match.getSnapshot().phase;
+        this.simAccumulator -= FIXED_DT;
+        steps += 1;
       }
-      this.match.update(dt);
+
+      if (steps === MAX_SUBSTEPS && this.simAccumulator > FIXED_DT) {
+        this.simAccumulator = 0;
+      }
     }
 
     const afterSnap = this.match.getSnapshot();
     const humanState = this.humanCar.getState();
-    this.sfx.setBoostLoop(canMove && !afterSnap.isPaused && humanState.isBoosting);
+    this.sfx.setBoostLoop(this.match.canCarsMove() && !afterSnap.isPaused && humanState.isBoosting);
 
     const ballState = this.arena.getBallState();
     const cameraPose = this.cameraRig.computePose(
       humanState,
       ballState,
       afterSnap.ballCamEnabled,
-      dt,
+      safeDt,
     );
 
     this.renderer.syncState(
@@ -208,7 +253,7 @@ export class GameApp {
       ballState,
       this.boostSystem.getPads(),
       cameraPose,
-      dt,
+      safeDt,
     );
     this.renderer.render();
     this.hud.render(afterSnap, humanState.boost);
@@ -219,7 +264,7 @@ export class GameApp {
   start(): void {
     this.lastFrameMs = performance.now();
     const loop = (nowMs: number) => {
-      const dt = Math.min(0.1, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+      const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
       this.lastFrameMs = nowMs;
       this.tickSimulation(dt);
       this.rafId = window.requestAnimationFrame(loop);
@@ -233,6 +278,7 @@ export class GameApp {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.onResizeBound);
+    this.hud.dispose();
     this.input.dispose();
     this.sfx.dispose();
     this.renderer.dispose();
