@@ -1,0 +1,110 @@
+export const FIXED_DT = 1 / 60;
+export const MAX_FRAME_DT = 0.1;
+export const MAX_SUBSTEPS = 3;
+
+export const ARENA = {
+  length: 100,
+  width: 68,
+  height: 18,
+  halfLength: 50,
+  halfWidth: 34,
+  goalWidth: 16,
+  goalHalfWidth: 8,
+  goalHeight: 6.5,
+  goalDepth: 5,
+  cornerChamfer: 10,
+  floorChamfer: 1.5,
+  cameraMarginX: 32.5,
+  cameraMarginZ: 48.5,
+} as const;
+
+export const BALL = {
+  radius: 2.2,
+  mass: 1.0,
+  restitution: 0.78,
+  linearDamping: 0.15,
+  angularDamping: 0.2,
+  maxSpeed: 48,
+  goalTriggerZ: ARENA.halfLength + 2.2, // 52.2 m
+  groundAirThresholdY: 2.35,
+  kickoffY: 2.2,
+} as const;
+
+export const CAR = {
+  length: 4.2,
+  width: 2.2,
+  height: 1.3,
+  mass: 15.0,
+  maxSpeed: 24,
+  acceleration: 32,
+  boostMaxSpeed: 34,
+  boostAcceleration: 50,
+  reverseMaxSpeed: 12,
+  reverseAcceleration: 24,
+  maxTurnRate: 2.6,
+  minTurnRate: 0.8,
+  jumpSpeed: 9.5,
+  flipImpulse: 11,
+  flipWindowSec: 1.2,
+  flipDurationSec: 0.45,
+  airBoostForwardAccel: 14,
+  airBoostVerticalAccel: 12,
+  ballTouchCooldownSec: 0.08,
+  ballHitUpBias: 0.18,
+  ballHitFlipMultiplier: 1.25,
+} as const;
+
+export const BOOST = {
+  max: 100,
+  initial: 33,
+  consumptionPerSec: 33,
+  bigAmount: 100,
+  smallAmount: 12,
+  bigRespawnSec: 10,
+  smallRespawnSec: 4,
+  pickupRadius: 2.8,
+} as const;
+
+export const MATCH = {
+  durationSec: 300, // 05:00
+  kickoffCountdownSec: 3,
+  goalCelebrationSec: 2.5,
+  finalCountdownWarningSec: 10,
+} as const;
+
+export const KICKOFF_SLOTS = [
+  // Two diagonal attackers and one rear support/goalie (defined for blue; orange mirrors Z and yaw)
+  { x: -12, z: -22, yaw: Math.atan2(12, 22) },
+  { x: 12, z: -22, yaw: Math.atan2(-12, 22) },
+  { x: 0, z: -36, yaw: 0 },
+] as const;
+
+export interface BoostPadDef {
+  id: string;
+  x: number;
+  z: number;
+  isBig: boolean;
+}
+
+export const BOOST_PAD_LAYOUT: readonly BoostPadDef[] = [
+  // 6 big pads (+100, 10s respawn)
+  { id: 'big-nw', x: -28, z: -40, isBig: true },
+  { id: 'big-ne', x: 28, z: -40, isBig: true },
+  { id: 'big-sw', x: -28, z: 40, isBig: true },
+  { id: 'big-se', x: 28, z: 40, isBig: true },
+  { id: 'big-mid-w', x: -29, z: 0, isBig: true },
+  { id: 'big-mid-e', x: 29, z: 0, isBig: true },
+  // 12 small pads (+12, 4s respawn) — symmetric center lane & box fronts
+  { id: 'sm-b-c1', x: 0, z: -40, isBig: false },
+  { id: 'sm-b-l2', x: -11, z: -28, isBig: false },
+  { id: 'sm-b-r2', x: 11, z: -28, isBig: false },
+  { id: 'sm-b-c2', x: 0, z: -28, isBig: false },
+  { id: 'sm-b-l1', x: -11, z: -14, isBig: false },
+  { id: 'sm-b-r1', x: 11, z: -14, isBig: false },
+  { id: 'sm-o-l1', x: -11, z: 14, isBig: false },
+  { id: 'sm-o-r1', x: 11, z: 14, isBig: false },
+  { id: 'sm-o-l2', x: -11, z: 28, isBig: false },
+  { id: 'sm-o-r2', x: 11, z: 28, isBig: false },
+  { id: 'sm-o-c2', x: 0, z: 28, isBig: false },
+  { id: 'sm-o-c1', x: 0, z: 40, isBig: false },
+];
