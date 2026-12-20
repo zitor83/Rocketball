@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA, BALL } from '../config/constants';
 import type { BallState, BoostPadState, CarState, GraphicsQuality, Team, Vec3 } from '../types/game';
 import type { CameraPose } from './CameraRig';
@@ -20,6 +21,7 @@ export function computeBallShadowScale(ballY: number): number {
 let cachedBlobShadowTex: THREE.CanvasTexture | null = null;
 function getBlobShadowTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return null;
   if (cachedBlobShadowTex) return cachedBlobShadowTex;
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -84,10 +86,12 @@ export function buildCarMeshGroup(
     colorOverride?.body ?? (team === 'blue' ? (isHuman ? 0x1e90ff : 0x2f6be8) : 0xff7a18);
   const accentColor = colorOverride?.accent ?? (team === 'blue' ? 0x00e5ff : 0xffc107);
 
-  const paintMat = new THREE.MeshStandardMaterial({
+  const paintMat = new THREE.MeshPhysicalMaterial({
     color: bodyColor,
-    metalness: 0.55,
-    roughness: 0.28,
+    metalness: 0.52,
+    roughness: 0.24,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.12,
   });
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0x0a1628,
@@ -114,6 +118,7 @@ export function buildCarMeshGroup(
   // Sculpted Octane-style shell
   const shell = new THREE.Mesh(getOctaneGeometry(), paintMat);
   shell.position.y = 0.08;
+  shell.castShadow = true;
   pivot.add(shell);
 
   // Racing hood stripe
@@ -198,6 +203,7 @@ export function buildCarMeshGroup(
   const makeWheel = (name: string) => {
     const w = new THREE.Mesh(tireGeo, tireMat);
     w.name = name;
+    w.castShadow = true;
     const rim = new THREE.Mesh(rimGeo, accentMat);
     w.add(rim);
     rollingMeshes.push(w);
@@ -287,6 +293,9 @@ export class SceneRenderer {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private readonly envRT: THREE.WebGLRenderTarget;
+  private readonly sunLight: THREE.DirectionalLight;
   private readonly carMeshes = new Map<string, THREE.Group>();
   private readonly padVisuals = new Map<string, PadVisual>();
   private readonly ballMesh: THREE.Mesh;
@@ -300,6 +309,8 @@ export class SceneRenderer {
   private trailCursor = 0;
   private trailSpawnTimer = 0;
   private shockwaveLife = 0;
+  private shakeLife = 0;
+  private currentFov = 62;
   private animTime = 0;
   private quality: GraphicsQuality = 'high';
   private humanColors: CarColorOverride = { body: 0x1e90ff, accent: 0x00e5ff };
@@ -307,12 +318,12 @@ export class SceneRenderer {
   constructor(private readonly container: HTMLElement) {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x071022);
-    this.scene.fog = new THREE.FogExp2(0x071022, 0.0038);
+    this.scene.fog = new THREE.FogExp2(0x09162e, 0.0028);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.5, 360);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.5, 420);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -321,34 +332,46 @@ export class SceneRenderer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Optional postprocessing Bloom (Level 2)
+    // Real PBR reflections environment (built-in RoomEnvironment, 0 external assets)
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.72;
+
+    // Optional postprocessing Bloom (Level 2) — tuned restrained so cars stay focal point
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.38,
-      0.34,
-      0.8,
+      0.28,
+      0.3,
+      0.86,
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
 
-    this.setupLights();
+    this.sunLight = this.setupLights();
+    this.buildSkyDome();
     this.buildStadiumVisuals();
 
-    // Metallic hexagonal Rocket League ball with team LED glow
+    // Metallic hexagonal Rocket League ball with emissiveMap ONLY on seams
     const ballGeo = new THREE.SphereGeometry(BALL.radius, 28, 24);
+    const ballTextures = this.createBallTextures();
     this.ballMat = new THREE.MeshStandardMaterial({
-      map: this.createBallTexture(),
-      emissive: new THREE.Color(0x2a4f6e),
-      emissiveIntensity: 0.32,
-      metalness: 0.55,
-      roughness: 0.24,
+      map: ballTextures.map,
+      emissive: new THREE.Color(0x64b5f6),
+      emissiveMap: ballTextures.emissiveMap,
+      emissiveIntensity: 0.75,
+      metalness: 0.65,
+      roughness: 0.22,
     });
     this.ballMesh = new THREE.Mesh(ballGeo, this.ballMat);
+    this.ballMesh.castShadow = true;
     this.scene.add(this.ballMesh);
 
     // Ground target ring beneath ball for depth perception in 3D
@@ -383,9 +406,12 @@ export class SceneRenderer {
 
   setGraphicsQuality(quality: GraphicsQuality): void {
     this.quality = quality;
-    const dpr = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : 1.25);
+    const isHigh = quality === 'high';
+    const dpr = Math.min(window.devicePixelRatio || 1, isHigh ? 1.5 : 1.25);
     this.renderer.setPixelRatio(dpr);
-    this.bloomPass.enabled = quality === 'high';
+    this.renderer.shadowMap.enabled = isHigh;
+    this.sunLight.castShadow = isHigh;
+    this.bloomPass.enabled = isHigh;
   }
 
   setHumanCarColor(bodyHex: number, accentHex: number): void {
@@ -404,39 +430,82 @@ export class SceneRenderer {
 
   setLastBallTouchTeam(team: Team | null): void {
     if (team === 'blue') {
-      this.ballMat.emissive.setHex(0x0099ff);
-      this.ballMat.emissiveIntensity = 0.55;
+      this.ballMat.emissive.setHex(0x00a6ff);
+      this.ballMat.emissiveIntensity = 1.1;
       (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
     } else if (team === 'orange') {
       this.ballMat.emissive.setHex(0xff7a18);
-      this.ballMat.emissiveIntensity = 0.55;
+      this.ballMat.emissiveIntensity = 1.1;
       (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0xffa94d);
     } else {
-      this.ballMat.emissive.setHex(0x2a4f6e);
-      this.ballMat.emissiveIntensity = 0.3;
+      this.ballMat.emissive.setHex(0x64b5f6);
+      this.ballMat.emissiveIntensity = 0.7;
       (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
     }
   }
 
-  private setupLights(): void {
-    const hemi = new THREE.HemisphereLight(0xe4f5ff, 0x133024, 1.1);
+  private setupLights(): THREE.DirectionalLight {
+    const hemi = new THREE.HemisphereLight(0xdff3ff, 0x163826, 0.95);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffffff, 1.35);
-    sun.position.set(22, 52, 18);
+    const sun = new THREE.DirectionalLight(0xfff8ed, 1.45);
+    sun.position.set(24, 56, 20);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 10;
+    sun.shadow.camera.far = 140;
+    sun.shadow.camera.left = -56;
+    sun.shadow.camera.right = 56;
+    sun.shadow.camera.top = 62;
+    sun.shadow.camera.bottom = -62;
+    sun.shadow.bias = -0.0008;
     this.scene.add(sun);
 
-    const rim = new THREE.DirectionalLight(0x8be9fd, 0.45);
-    rim.position.set(-28, 30, -34);
+    const rim = new THREE.DirectionalLight(0x7fd8ff, 0.65);
+    rim.position.set(-30, 26, -38);
     this.scene.add(rim);
 
-    const blueLight = new THREE.PointLight(0x1e90ff, 140, 80);
+    const blueLight = new THREE.PointLight(0x1e90ff, 110, 75);
     blueLight.position.set(0, 12, -ARENA.halfLength + 4);
     this.scene.add(blueLight);
 
-    const orangeLight = new THREE.PointLight(0xff7a18, 140, 80);
+    const orangeLight = new THREE.PointLight(0xff7a18, 110, 75);
     orangeLight.position.set(0, 12, ARENA.halfLength - 4);
     this.scene.add(orangeLight);
+
+    return sun;
+  }
+
+  private buildSkyDome(): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0.0, '#040a18');
+    grad.addColorStop(0.38, '#0b1e42');
+    grad.addColorStop(0.55, '#193b6b');
+    grad.addColorStop(0.68, '#284a70');
+    grad.addColorStop(1.0, '#071124');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle night stars
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    for (let i = 0; i < 120; i++) {
+      const sx = (i * 89.3) % 512;
+      const sy = (i * 37.7) % 115;
+      const sz = i % 5 === 0 ? 2 : 1;
+      ctx.fillRect(sx, sy, sz, sz);
+    }
+
+    const skyTex = new THREE.CanvasTexture(canvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(240, 24, 16),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false }),
+    );
+    this.scene.add(sky);
   }
 
   private createPitchTexture(): THREE.CanvasTexture {
@@ -546,18 +615,31 @@ export class SceneRenderer {
     return tex;
   }
 
-  private createBallTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
+  private createBallTextures(): {
+    map: THREE.CanvasTexture;
+    emissiveMap: THREE.CanvasTexture;
+  } {
+    const base = document.createElement('canvas');
+    base.width = 512;
+    base.height = 256;
+    const ctx = base.getContext('2d')!;
+
+    const em = document.createElement('canvas');
+    em.width = 512;
+    em.height = 256;
+    const ectx = em.getContext('2d')!;
 
     ctx.fillStyle = '#d7e3ee';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, base.width, base.height);
+    ectx.fillStyle = '#000000';
+    ectx.fillRect(0, 0, em.width, em.height);
 
-    // Metallic hexagonal panel pattern
+    // Metallic hexagonal panel pattern; only seams glow on emissiveMap
     ctx.strokeStyle = '#182436';
     ctx.lineWidth = 7;
+    ectx.strokeStyle = '#ffffff';
+    ectx.lineWidth = 4;
+
     const r = 28;
     const h = Math.sqrt(3) * r;
     for (let row = -1; row < 7; row++) {
@@ -565,32 +647,43 @@ export class SceneRenderer {
         const cx = col * r * 1.5;
         const cy = row * h + (col % 2 === 0 ? 0 : h / 2);
         ctx.beginPath();
+        ectx.beginPath();
         for (let i = 0; i < 6; i++) {
           const ang = (Math.PI / 3) * i;
           const x = cx + r * Math.cos(ang);
           const y = cy + r * Math.sin(ang);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          if (i === 0) {
+            ctx.moveTo(x, y);
+            ectx.moveTo(x, y);
+          } else {
+            ctx.lineTo(x, y);
+            ectx.lineTo(x, y);
+          }
         }
         ctx.closePath();
+        ectx.closePath();
         if ((row + col) % 3 === 0) {
-          ctx.fillStyle = '#334155';
+          ctx.fillStyle = '#2c3a4f';
           ctx.fill();
         }
         ctx.stroke();
+        ectx.stroke();
       }
     }
 
     // Glowing equator band
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, canvas.height / 2 - 9, canvas.width, 18);
+    ctx.fillStyle = '#eef6ff';
+    ctx.fillRect(0, base.height / 2 - 9, base.width, 18);
     ctx.strokeStyle = '#0e1726';
     ctx.lineWidth = 5;
-    ctx.strokeRect(0, canvas.height / 2 - 9, canvas.width, 18);
+    ctx.strokeRect(0, base.height / 2 - 9, base.width, 18);
+    ectx.fillStyle = '#ffffff';
+    ectx.fillRect(0, em.height / 2 - 5, em.width, 10);
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
+    const map = new THREE.CanvasTexture(base);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const emissiveMap = new THREE.CanvasTexture(em);
+    return { map, emissiveMap };
   }
 
   private buildStadiumVisuals(): void {
@@ -607,18 +700,19 @@ export class SceneRenderer {
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.createPitchTexture(),
       roughness: 0.72,
-      metalness: 0.1,
+      metalness: 0.08,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // Translucent hex-grid walls
+    // Subtle translucent hex-grid walls so the cars remain the visual star
     const hexTex = this.createHexWallTexture();
     const wallMat = new THREE.MeshBasicMaterial({
       map: hexTex,
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.15,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -652,7 +746,7 @@ export class SceneRenderer {
       map: hexTex,
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.18,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -733,22 +827,28 @@ export class SceneRenderer {
     if (crowd.instanceColor) crowd.instanceColor.needsUpdate = true;
     this.scene.add(crowd);
 
-    // Goal frames & translucent back nets
+    // Goal frames, deep side panels & translucent back nets
     for (const team of ['blue', 'orange'] as Team[]) {
       const sign = team === 'blue' ? -1 : 1;
       const teamColor = team === 'blue' ? 0x1e90ff : 0xff7a18;
       const postMat = new THREE.MeshStandardMaterial({
         color: teamColor,
         emissive: teamColor,
-        emissiveIntensity: 0.95,
+        emissiveIntensity: 0.65,
       });
       const netMat = new THREE.MeshBasicMaterial({
         map: hexTex,
         color: teamColor,
         transparent: true,
-        opacity: 0.36,
+        opacity: 0.28,
         side: THREE.DoubleSide,
         depthWrite: false,
+      });
+      const depthMat = new THREE.MeshStandardMaterial({
+        color: 0x0b1326,
+        roughness: 0.85,
+        metalness: 0.25,
+        side: THREE.DoubleSide,
       });
 
       const zFront = sign * hl;
@@ -763,6 +863,18 @@ export class SceneRenderer {
       const crossbar = new THREE.Mesh(new THREE.BoxGeometry(ghw * 2 + 0.8, 0.8, 0.8), postMat);
       crossbar.position.set(0, gh, zFront);
       this.scene.add(postL, postR, crossbar);
+
+      // Side & roof tunnel panels for true goal depth
+      const sidePanelGeo = new THREE.PlaneGeometry(gd, gh);
+      const sideL = new THREE.Mesh(sidePanelGeo, depthMat);
+      sideL.rotation.y = Math.PI / 2;
+      sideL.position.set(-ghw, gh / 2, zMid);
+      const sideR = sideL.clone();
+      sideR.position.x = ghw;
+      const roofPanel = new THREE.Mesh(new THREE.PlaneGeometry(ghw * 2, gd), depthMat);
+      roofPanel.rotation.x = Math.PI / 2;
+      roofPanel.position.set(0, gh, zMid);
+      this.scene.add(sideL, sideR, roofPanel);
 
       const backNet = new THREE.Mesh(new THREE.PlaneGeometry(ghw * 2, gh), netMat);
       backNet.position.set(0, gh / 2, zBack);
@@ -788,7 +900,7 @@ export class SceneRenderer {
     const coneMat = new THREE.MeshBasicMaterial({
       color: 0xdff6ff,
       transparent: true,
-      opacity: 0.04,
+      opacity: 0.02,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -913,6 +1025,7 @@ export class SceneRenderer {
     (this.goalShockwave.material as THREE.MeshBasicMaterial).opacity = 0.65;
     this.goalShockwave.visible = true;
     this.shockwaveLife = 0.85;
+    this.shakeLife = 0.42;
 
     for (const p of this.particles) {
       p.mesh.position.set((Math.random() - 0.5) * 10, 1.5 + Math.random() * 4.5, originZ);
@@ -984,17 +1097,34 @@ export class SceneRenderer {
     const emitTrail = this.trailSpawnTimer >= 0.03;
     if (emitTrail) this.trailSpawnTimer = 0;
 
-    // Sync ball & ground target ring
+    // Sync ball using exact physical quaternion so hexagonal panels roll naturally
     this.ballMesh.position.set(ball.position.x, ball.position.y, ball.position.z);
-    this.ballMesh.rotation.x += ball.angularVelocity.x * dt;
-    this.ballMesh.rotation.y += ball.angularVelocity.y * dt;
-    this.ballMesh.rotation.z += ball.angularVelocity.z * dt;
+    if (ball.quaternion) {
+      this.ballMesh.quaternion.set(
+        ball.quaternion.x,
+        ball.quaternion.y,
+        ball.quaternion.z,
+        ball.quaternion.w,
+      );
+    } else {
+      this.ballMesh.rotation.x += ball.angularVelocity.x * dt;
+      this.ballMesh.rotation.y += ball.angularVelocity.y * dt;
+      this.ballMesh.rotation.z += ball.angularVelocity.z * dt;
+    }
 
     const shadowScale = computeBallShadowScale(ball.position.y);
     this.ballShadowRing.position.set(ball.position.x, 0.05, ball.position.z);
     this.ballShadowRing.scale.setScalar(shadowScale);
 
-    // Sync cars
+    // Sync active cars and hide inactive ones (e.g. bots during Training Mode)
+    const activeCarIds = new Set(cars.map((c) => c.id));
+    for (const [id, mesh] of this.carMeshes.entries()) {
+      mesh.visible = activeCarIds.has(id);
+    }
+
+    let humanSpeed = 0;
+    let humanBoosting = false;
+
     for (const car of cars) {
       let mesh = this.carMeshes.get(car.id);
       if (!mesh) {
@@ -1007,8 +1137,17 @@ export class SceneRenderer {
         this.scene.add(mesh);
       }
 
+      mesh.visible = true;
       mesh.position.set(car.position.x, car.position.y, car.position.z);
       mesh.rotation.y = car.yaw;
+
+      const fwdSpeed =
+        car.velocity.x * Math.sin(car.yaw) + car.velocity.z * Math.cos(car.yaw);
+
+      if (car.isHuman) {
+        humanSpeed = Math.hypot(car.velocity.x, car.velocity.z);
+        humanBoosting = car.isBoosting;
+      }
 
       const pivot = mesh.getObjectByName('bodyPivot');
       if (pivot) {
@@ -1017,8 +1156,6 @@ export class SceneRenderer {
       }
 
       // Spin wheels according to longitudinal speed & steer front pivots
-      const fwdSpeed =
-        car.velocity.x * Math.sin(car.yaw) + car.velocity.z * Math.cos(car.yaw);
       const nextRoll = (mesh.userData.wheelRollAngle as number) + (fwdSpeed / 0.47) * dt;
       mesh.userData.wheelRollAngle = nextRoll;
       const rolling = mesh.userData.rollingMeshes as THREE.Object3D[] | undefined;
@@ -1033,12 +1170,15 @@ export class SceneRenderer {
         fr.rotation.y = steerVisual;
       }
 
-      // Keep blob shadow anchored to turf surface even during jumps
+      // Show blob shadow only in Normal quality (High quality uses real PCF soft shadows)
       const shadow = mesh.getObjectByName('carBlobShadow');
       if (shadow) {
-        shadow.position.y = 0.04 - car.position.y;
-        const heightScale = Math.max(0.55, 1 - Math.max(0, car.position.y - 0.65) * 0.08);
-        shadow.scale.setScalar(heightScale);
+        shadow.visible = this.quality === 'normal';
+        if (shadow.visible) {
+          shadow.position.y = 0.04 - car.position.y;
+          const heightScale = Math.max(0.55, 1 - Math.max(0, car.position.y - 0.65) * 0.08);
+          shadow.scale.setScalar(heightScale);
+        }
       }
 
       const flame = mesh.getObjectByName('boostFlame');
@@ -1085,7 +1225,28 @@ export class SceneRenderer {
     this.updatePool(this.sparkParticles, dt, true);
     this.updatePool(this.boostTrailParticles, dt, true);
 
-    this.camera.position.set(cameraPose.position.x, cameraPose.position.y, cameraPose.position.z);
+    // Dynamic speed FOV (62 -> 72 deg) + goal explosion camera shake
+    const targetFov = 62 + Math.min(10, Math.max(0, (humanSpeed - 18) * 0.55) + (humanBoosting ? 3.5 : 0));
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 8);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.shakeLife > 0) {
+      this.shakeLife = Math.max(0, this.shakeLife - dt);
+      const amp = (this.shakeLife / 0.42) * 0.65;
+      shakeX = (Math.random() - 0.5) * amp;
+      shakeY = (Math.random() - 0.5) * amp;
+    }
+
+    this.camera.position.set(
+      cameraPose.position.x + shakeX,
+      cameraPose.position.y + shakeY,
+      cameraPose.position.z,
+    );
     this.camera.lookAt(cameraPose.lookAt.x, cameraPose.lookAt.y, cameraPose.lookAt.z);
   }
 
@@ -1108,6 +1269,8 @@ export class SceneRenderer {
   }
 
   dispose(): void {
+    this.envRT.dispose();
+    this.pmremGenerator.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

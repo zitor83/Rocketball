@@ -4,6 +4,9 @@ import type { GraphicsQuality, MatchSnapshot } from '../types/game';
 
 export interface HudCallbacks {
   onStartMatch: () => void;
+  onStartTraining?: () => void;
+  onResetTrainingBall?: () => void;
+  onReturnToMenu?: () => void;
   onRestartMatch: () => void;
   onToggleCamera: () => void;
   onTogglePause: () => void;
@@ -35,6 +38,7 @@ export class HudOverlay {
   private readonly scoreOrangeEl: HTMLElement;
   private readonly clockEl: HTMLElement;
   private readonly camBtn: HTMLButtonElement;
+  private readonly resetBallBtn: HTMLButtonElement;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly bannerEl: HTMLElement;
   private readonly bannerTitleEl: HTMLElement;
@@ -90,6 +94,7 @@ export class HudOverlay {
           <div class="score-team orange"><span class="score-num" data-orange>0</span><span>NARANJA</span></div>
         </div>
         <div class="top-right-controls">
+          <button type="button" class="icon-btn hidden" data-reset-ball title="Reiniciar balón (R)">🔄</button>
           <button type="button" class="icon-btn active" data-cam>🎥 BALÓN</button>
           <button type="button" class="icon-btn" data-pause>⏸</button>
         </div>
@@ -130,6 +135,7 @@ export class HudOverlay {
     this.scoreOrangeEl = this.hudLayer.querySelector('[data-orange]')!;
     this.clockEl = this.hudLayer.querySelector('[data-clock]')!;
     this.camBtn = this.hudLayer.querySelector('[data-cam]')!;
+    this.resetBallBtn = this.hudLayer.querySelector('[data-reset-ball]')!;
     this.pauseBtn = this.hudLayer.querySelector('[data-pause]')!;
     this.bannerEl = this.hudLayer.querySelector('[data-banner]')!;
     this.bannerTitleEl = this.hudLayer.querySelector('[data-banner-title]')!;
@@ -173,6 +179,7 @@ export class HudOverlay {
           <span class="controls-pill">🎥 Cámara (C / △)</span>
         </div>
         <button type="button" class="primary-btn" data-start>¡JUGAR PARTIDO 3 vs 3!</button>
+        <button type="button" class="secondary-btn" data-training>🎯 ENTRENAMIENTO LIBRE</button>
         <button type="button" class="gfx-chip-btn" data-graphics>${graphicsLabel(initialQuality)}</button>
       </div>
     `;
@@ -194,6 +201,7 @@ export class HudOverlay {
         <button type="button" class="secondary-btn" data-restart-pause>Reiniciar partido</button>
         <button type="button" class="secondary-btn" data-mute>Sonido: SÍ</button>
         <button type="button" class="secondary-btn" data-graphics>${graphicsLabel(initialQuality)}</button>
+        <button type="button" class="secondary-btn" data-menu>Volver al menú</button>
       </div>
     `;
     this.muteBtn = this.pauseModal.querySelector('[data-mute]')!;
@@ -263,6 +271,15 @@ export class HudOverlay {
     this.unbindReset = this.input.onReset(() => this.resetTouchControls());
     this.startModal.querySelector('[data-start]')?.addEventListener('click', () => {
       this.callbacks.onStartMatch();
+    });
+    this.startModal.querySelector('[data-training]')?.addEventListener('click', () => {
+      this.callbacks.onStartTraining?.();
+    });
+    this.resetBallBtn.addEventListener('click', () => {
+      this.callbacks.onResetTrainingBall?.();
+    });
+    this.pauseModal.querySelector('[data-menu]')?.addEventListener('click', () => {
+      this.callbacks.onReturnToMenu?.();
     });
     this.pauseModal.querySelector('[data-resume]')?.addEventListener('click', () => {
       this.callbacks.onTogglePause();
@@ -451,7 +468,13 @@ export class HudOverlay {
     this.jumpIconEl.textContent = canFlip ? '⚡' : '⬆️';
     this.jumpLabelEl.textContent = canFlip ? 'FLIP' : 'SALTO';
 
-    if (snapshot.isOvertime) {
+    const isTraining = snapshot.mode === 'training';
+    this.resetBallBtn.classList.toggle('hidden', !isTraining || snapshot.phase === 'MENU');
+
+    if (isTraining) {
+      this.clockEl.textContent = 'ENTRENAMIENTO';
+      this.clockEl.className = 'score-clock overtime';
+    } else if (snapshot.isOvertime) {
       this.clockEl.textContent = `+${formatClock(snapshot.overtimeElapsedSec)}`;
       this.clockEl.className = 'score-clock overtime';
     } else {

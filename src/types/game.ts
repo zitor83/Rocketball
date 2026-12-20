@@ -1,5 +1,7 @@
 export type Team = 'blue' | 'orange';
 
+export type GameMode = 'match' | 'training';
+
 export type GraphicsQuality = 'high' | 'normal';
 
 export type AIRole = 'STRIKER' | 'SUPPORT' | 'GOALIE';
@@ -48,6 +50,7 @@ export interface BallState {
   position: Vec3;
   velocity: Vec3;
   angularVelocity: Vec3;
+  quaternion?: { x: number; y: number; z: number; w: number };
 }
 
 export interface BoostPadState {
@@ -61,6 +64,7 @@ export interface BoostPadState {
 
 export interface MatchSnapshot {
   phase: MatchPhase;
+  mode?: GameMode;
   timeRemainingSec: number;
   overtimeElapsedSec: number;
   isOvertime: boolean;

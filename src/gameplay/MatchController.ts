@@ -2,7 +2,7 @@ import { BALL, BOOST, KICKOFF_SLOTS, MATCH } from '../config/constants';
 import { ArenaWorld, detectGoal } from '../physics/ArenaWorld';
 import type { CarEntity } from '../physics/CarPhysics';
 import type { BoostSystem } from './BoostSystem';
-import type { MatchPhase, MatchSnapshot, Team } from '../types/game';
+import type { GameMode, MatchPhase, MatchSnapshot, Team } from '../types/game';
 
 export interface MatchCallbacks {
   onCountdownTick?: (value: number, isGo: boolean) => void;
@@ -11,6 +11,7 @@ export interface MatchCallbacks {
 }
 
 export class MatchController {
+  private mode: GameMode = 'match';
   private phase: MatchPhase = 'MENU';
   private timeRemainingSec: number = MATCH.durationSec;
   private overtimeElapsedSec = 0;
@@ -38,6 +39,7 @@ export class MatchController {
   }
 
   startMatch(): void {
+    this.mode = 'match';
     this.scoreBlue = 0;
     this.scoreOrange = 0;
     this.humanGoals = 0;
@@ -50,6 +52,45 @@ export class MatchController {
     this.lastBlueToucher = null;
     this.kickoffIndex = 0;
     this.enterKickoff();
+  }
+
+  startTraining(): void {
+    this.mode = 'training';
+    this.scoreBlue = 0;
+    this.scoreOrange = 0;
+    this.humanGoals = 0;
+    this.timeRemainingSec = MATCH.durationSec;
+    this.overtimeElapsedSec = 0;
+    this.isOvertime = false;
+    this.isPaused = false;
+    this.lastScorerTeam = null;
+    this.lastGoalByHuman = false;
+    this.lastBlueToucher = null;
+    this.phase = 'PLAYING';
+    this.resetTrainingBall();
+  }
+
+  resetTrainingBall(): void {
+    this.boostSystem.resetAll();
+    this.arena.resetBall({ x: 0, y: BALL.kickoffY, z: 0 });
+    const human = this.cars.find((c) => c.isHuman);
+    if (human) {
+      human.reset(0, -20, 0, BOOST.max);
+    }
+    this.phase = 'PLAYING';
+  }
+
+  returnToMenu(): void {
+    this.mode = 'match';
+    this.phase = 'MENU';
+    this.isPaused = false;
+    this.isOvertime = false;
+    this.timeRemainingSec = MATCH.durationSec;
+    this.overtimeElapsedSec = 0;
+    this.lastScorerTeam = null;
+    this.lastGoalByHuman = false;
+    this.lastBlueToucher = null;
+    this.setupKickoffPositions();
   }
 
   private enterKickoff(): void {
@@ -132,7 +173,7 @@ export class MatchController {
       return;
     }
 
-    if (this.phase === 'PLAYING') {
+    if (this.phase === 'PLAYING' && this.mode === 'match') {
       this.timeRemainingSec = Math.max(0, this.timeRemainingSec - dt);
       if (this.timeRemainingSec === 0) {
         const ballOnGround = this.arena.ballBody.position.y <= BALL.groundAirThresholdY;
@@ -159,10 +200,10 @@ export class MatchController {
 
     this.lastScorerTeam = scorer;
     this.phase = 'GOAL_SCORED';
-    this.celebrationTimer = MATCH.goalCelebrationSec;
+    this.celebrationTimer = this.mode === 'training' ? 1.5 : MATCH.goalCelebrationSec;
     this.arena.applyGoalExplosion(
       scorer,
-      this.cars.map((c) => c.body),
+      this.mode === 'training' ? this.cars.filter((c) => c.isHuman).map((c) => c.body) : this.cars.map((c) => c.body),
     );
     this.callbacks.onGoalScored?.(scorer, this.lastGoalByHuman);
   }
@@ -179,6 +220,10 @@ export class MatchController {
   }
 
   private advanceAfterGoal(): void {
+    if (this.mode === 'training') {
+      this.resetTrainingBall();
+      return;
+    }
     if (this.isOvertime) {
       this.phase = 'FINISHED';
       this.callbacks.onMatchFinished?.();
@@ -195,6 +240,7 @@ export class MatchController {
   getSnapshot(): MatchSnapshot {
     return {
       phase: this.phase,
+      mode: this.mode,
       timeRemainingSec: this.timeRemainingSec,
       overtimeElapsedSec: this.overtimeElapsedSec,
       isOvertime: this.isOvertime,

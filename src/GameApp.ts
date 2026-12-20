@@ -54,10 +54,12 @@ export class GameApp {
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private simAccumulator = 0;
+  private queuedJump = false;
   private prevPhase = 'MENU';
   private graphicsQuality: GraphicsQuality;
   private menuOrbitAngle = 0;
   private readonly onResizeBound: () => void;
+  private readonly onTrainingKeyBound: (e: KeyboardEvent) => void;
 
   constructor(private readonly root: HTMLElement) {
     const canvasWrap = document.createElement('div');
@@ -106,7 +108,10 @@ export class GameApp {
       this.input,
       {
         onStartMatch: () => this.handleStartMatch(),
-        onRestartMatch: () => this.handleStartMatch(),
+        onStartTraining: () => this.handleStartTraining(),
+        onResetTrainingBall: () => this.handleResetTrainingBall(),
+        onReturnToMenu: () => this.handleReturnToMenu(),
+        onRestartMatch: () => this.handleRestart(),
         onToggleCamera: () => this.toggleCamera(),
         onTogglePause: () => this.togglePause(),
         onToggleMute: () => {
@@ -136,6 +141,13 @@ export class GameApp {
       this.renderer.resize(this.root.clientWidth, this.root.clientHeight);
     };
     window.addEventListener('resize', this.onResizeBound);
+
+    this.onTrainingKeyBound = (e: KeyboardEvent) => {
+      if (e.code === 'KeyR' && !e.repeat && this.match.getSnapshot().mode === 'training') {
+        this.handleResetTrainingBall();
+      }
+    };
+    window.addEventListener('keydown', this.onTrainingKeyBound);
   }
 
   private createCars(): CarEntity[] {
@@ -176,15 +188,65 @@ export class GameApp {
     return cars;
   }
 
+  private setBotsActive(active: boolean): void {
+    for (const car of this.cars) {
+      if (car.isHuman) continue;
+      car.body.collisionResponse = active;
+      if (!active) {
+        car.body.position.set(0, -40, 0);
+        car.body.velocity.set(0, 0, 0);
+      }
+    }
+  }
+
   private handleStartMatch(): void {
     this.sfx.unlock();
     this.requestFullscreenIfPossible();
     this.input.resetAllInputs();
+    this.queuedJump = false;
     this.ai.reset();
     this.simAccumulator = 0;
+    this.setBotsActive(true);
     this.renderer.setLastBallTouchTeam(null);
     this.match.startMatch();
     this.cameraRig.reset(this.humanCar.yaw);
+  }
+
+  private handleStartTraining(): void {
+    this.sfx.unlock();
+    this.requestFullscreenIfPossible();
+    this.input.resetAllInputs();
+    this.queuedJump = false;
+    this.ai.reset();
+    this.simAccumulator = 0;
+    this.setBotsActive(false);
+    this.renderer.setLastBallTouchTeam(null);
+    this.match.startTraining();
+    this.cameraRig.reset(this.humanCar.yaw);
+  }
+
+  private handleResetTrainingBall(): void {
+    this.queuedJump = false;
+    this.renderer.setLastBallTouchTeam(null);
+    this.match.resetTrainingBall();
+    this.cameraRig.reset(this.humanCar.yaw);
+  }
+
+  private handleReturnToMenu(): void {
+    this.input.resetAllInputs();
+    this.queuedJump = false;
+    this.sfx.setBoostLoop(false);
+    this.setBotsActive(true);
+    this.renderer.setLastBallTouchTeam(null);
+    this.match.returnToMenu();
+  }
+
+  private handleRestart(): void {
+    if (this.match.getSnapshot().mode === 'training') {
+      this.handleStartTraining();
+    } else {
+      this.handleStartMatch();
+    }
   }
 
   private requestFullscreenIfPossible(): void {
@@ -208,6 +270,7 @@ export class GameApp {
   private togglePause(): void {
     this.match.togglePause();
     this.input.resetAllInputs();
+    this.queuedJump = false;
     this.sfx.setBoostLoop(false);
   }
 
@@ -218,9 +281,16 @@ export class GameApp {
       () => this.togglePause(),
     );
 
+    // Queue jump edge across frames so 120 Hz displays never drop a tap between 60 Hz physics steps
+    if (humanInput.jumpPressed) {
+      this.queuedJump = true;
+    }
+
     const beforeSnap = this.match.getSnapshot();
+    const isTraining = beforeSnap.mode === 'training';
     if (beforeSnap.phase === 'KICKOFF' && this.prevPhase !== 'KICKOFF') {
       this.ai.reset();
+      this.queuedJump = false;
       this.renderer.setLastBallTouchTeam(null);
     }
     this.prevPhase = beforeSnap.phase;
@@ -228,7 +298,6 @@ export class GameApp {
     if (!beforeSnap.isPaused && beforeSnap.phase !== 'MENU' && beforeSnap.phase !== 'FINISHED') {
       this.simAccumulator += safeDt;
       let steps = 0;
-      let pendingJump = humanInput.jumpPressed;
 
       while (this.simAccumulator >= FIXED_DT - 1e-6 && steps < MAX_SUBSTEPS) {
         const snapNow = this.match.getSnapshot();
@@ -236,18 +305,10 @@ export class GameApp {
         if (snapNow.isPaused || snapNow.phase === 'FINISHED') break;
 
         if (canMove) {
-          const carStates = this.cars.map((c) => c.getState());
-          const ballState = this.arena.getBallState();
-          const padStates = this.boostSystem.getPads();
-          const botInputs = this.ai.updateRolesAndComputeInputs(
-            carStates,
-            ballState,
-            padStates,
-            FIXED_DT,
-          );
-          const assignedRoles = this.ai.getAssignedRoles();
+          const consumeJump = this.queuedJump;
+          this.queuedJump = false;
 
-          if (pendingJump) {
+          if (consumeJump) {
             this.sfx.playJump();
             try {
               navigator.vibrate?.(12);
@@ -256,30 +317,52 @@ export class GameApp {
             }
           }
 
-          const stepHumanInput = { ...humanInput, jumpPressed: pendingJump };
-          pendingJump = false;
+          const stepHumanInput = { ...humanInput, jumpPressed: consumeJump };
 
-          for (const car of this.cars) {
-            car.role = assignedRoles.get(car.id) ?? car.role;
-            const cmd = car.isHuman
-              ? stepHumanInput
-              : (botInputs.get(car.id) ?? {
-                  throttle: 0,
-                  steer: 0,
-                  jumpPressed: false,
-                  boostHeld: false,
-                });
-            car.update(cmd, FIXED_DT, true);
-          }
-
-          this.arena.step(FIXED_DT);
-          this.boostSystem.update(this.cars, FIXED_DT, (car, isBig) => {
-            if (car.isHuman) {
-              this.sfx.playBoostPickup(isBig);
+          if (isTraining) {
+            this.humanCar.update(stepHumanInput, FIXED_DT, true);
+            if (!stepHumanInput.boostHeld) {
+              this.humanCar.boost = Math.min(100, this.humanCar.boost + 20 * FIXED_DT);
             }
-          });
+            this.arena.step(FIXED_DT);
+            this.boostSystem.update([this.humanCar], FIXED_DT, (_car, isBig) => {
+              this.sfx.playBoostPickup(isBig);
+            });
+          } else {
+            const carStates = this.cars.map((c) => c.getState());
+            const ballState = this.arena.getBallState();
+            const padStates = this.boostSystem.getPads();
+            const botInputs = this.ai.updateRolesAndComputeInputs(
+              carStates,
+              ballState,
+              padStates,
+              FIXED_DT,
+            );
+            const assignedRoles = this.ai.getAssignedRoles();
+
+            for (const car of this.cars) {
+              car.role = assignedRoles.get(car.id) ?? car.role;
+              const cmd = car.isHuman
+                ? stepHumanInput
+                : (botInputs.get(car.id) ?? {
+                    throttle: 0,
+                    steer: 0,
+                    jumpPressed: false,
+                    boostHeld: false,
+                  });
+              car.update(cmd, FIXED_DT, true);
+            }
+
+            this.arena.step(FIXED_DT);
+            this.boostSystem.update(this.cars, FIXED_DT, (car, isBig) => {
+              if (car.isHuman) {
+                this.sfx.playBoostPickup(isBig);
+              }
+            });
+          }
         } else {
-          // Kickoff countdown: freeze cars and never advance AI stuck timers
+          // Kickoff countdown: freeze cars, discard stray jumps, and never advance AI stuck timers
+          this.queuedJump = false;
           for (const car of this.cars) {
             car.update(
               { throttle: 0, steer: 0, jumpPressed: false, boostHeld: false },
@@ -335,8 +418,10 @@ export class GameApp {
       );
     }
 
+    const visibleCars =
+      afterSnap.mode === 'training' ? [humanState] : this.cars.map((c) => c.getState());
     this.renderer.syncState(
-      this.cars.map((c) => c.getState()),
+      visibleCars,
       ballState,
       this.boostSystem.getPads(),
       cameraPose,
@@ -365,6 +450,7 @@ export class GameApp {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('keydown', this.onTrainingKeyBound);
     this.hud.dispose();
     this.input.dispose();
     this.sfx.dispose();

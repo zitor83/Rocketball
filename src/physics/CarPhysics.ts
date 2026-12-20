@@ -291,26 +291,41 @@ export function registerCarBallImpulses(
 
     const bp = arena.ballBody.position;
     const cp = car.body.position;
+    const carSpeed = car.body.velocity.length();
+    const isFlipping = car.getState().isFlipping;
+    const isSoftTouch = carSpeed < 6 && !isFlipping;
+
     let dx = bp.x - cp.x;
     let dy = bp.y - cp.y;
     let dz = bp.z - cp.z;
     const dist = Math.hypot(dx, dy, dz) || 1;
     dx /= dist;
-    dy = dy / dist + CAR.ballHitUpBias;
+    dy = dy / dist + (isSoftTouch ? 0.04 : CAR.ballHitUpBias);
     dz /= dist;
     const norm = Math.hypot(dx, dy, dz) || 1;
     dx /= norm;
     dy /= norm;
     dz /= norm;
 
-    const carSpeed = car.body.velocity.length();
-    const flipMult = car.getState().isFlipping ? CAR.ballHitFlipMultiplier : 1;
-    const shotSpeed = Math.min(44, Math.max(12, carSpeed * 1.15 + 7) * flipMult);
+    if (isSoftTouch) {
+      // Soft dribbling touch: no forced 12 m/s clear, preserves existing ball momentum
+      const touchSpeed = carSpeed * 0.85 + 0.8;
+      arena.ballBody.velocity.set(
+        arena.ballBody.velocity.x * 0.7 + dx * touchSpeed,
+        Math.max(arena.ballBody.velocity.y * 0.7, 0) + dy * touchSpeed,
+        arena.ballBody.velocity.z * 0.7 + dz * touchSpeed,
+      );
+      onCarTouchBall?.(car, Math.min(0.45, touchSpeed / 18));
+      return;
+    }
+
+    const flipMult = isFlipping ? CAR.ballHitFlipMultiplier : 1;
+    const shotSpeed = Math.min(44, (carSpeed * 1.15 + 3.5) * flipMult);
 
     arena.ballBody.velocity.set(
-      arena.ballBody.velocity.x * 0.35 + dx * shotSpeed,
-      Math.max(arena.ballBody.velocity.y * 0.35, 0) + dy * shotSpeed,
-      arena.ballBody.velocity.z * 0.35 + dz * shotSpeed,
+      arena.ballBody.velocity.x * 0.4 + dx * shotSpeed,
+      Math.max(arena.ballBody.velocity.y * 0.4, 0) + dy * shotSpeed,
+      arena.ballBody.velocity.z * 0.4 + dz * shotSpeed,
     );
 
     const intensity = Math.min(1, shotSpeed / 40);

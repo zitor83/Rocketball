@@ -278,10 +278,12 @@ export class ArenaWorld {
     const p = this.ballBody.position;
     const v = this.ballBody.velocity;
     const w = this.ballBody.angularVelocity;
+    const q = this.ballBody.quaternion;
     return {
       position: { x: p.x, y: p.y, z: p.z },
       velocity: { x: v.x, y: v.y, z: v.z },
       angularVelocity: { x: w.x, y: w.y, z: w.z },
+      quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
     };
   }
 
