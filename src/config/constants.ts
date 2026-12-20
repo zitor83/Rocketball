@@ -71,6 +71,42 @@ export const BOOST = {
   pickupRadius: 2.8,
 } as const;
 
+/**
+ * Tunable visual-impact values (stadium environment, LED boards, crowd,
+ * wall shader, car presence lights and particles). Jose: if something
+ * glows too much or too little on screen, these are the knobs.
+ */
+export const VISUAL = {
+  /** scene.environmentIntensity for the procedural stadium environment. */
+  environmentIntensity: 0.62,
+  /** Brightness multiplier of the floodlight strips inside the env scene. */
+  envFloodlightGain: 6.0,
+  /** Blue/orange rim directional intensities (no shadows). */
+  rimLightBlue: 0.55,
+  rimLightOrange: 0.4,
+  /** LED board scroll speed in texture repeats per second. */
+  ledScrollSpeed: 0.045,
+  /** Seconds the LED boards show the goal message. */
+  ledGoalMessageSec: 2.6,
+  /** Crowd wave amplitude in metres at full quality. */
+  crowdWaveAmplitude: 0.34,
+  /** Floodlight glow sprite opacity / size. */
+  floodlightGlowOpacity: 0.32,
+  floodlightGlowScale: 11,
+  /** Wall shader: base opacity scale and fresnel edge strength. */
+  wallBaseOpacity: 0.35,
+  wallFresnelStrength: 0.38,
+  wallImpactStrength: 0.85,
+  /** Under-car team glow opacity (additive plane). */
+  underGlowOpacity: 0.5,
+  /** Headlight / tail-light emissive intensities (tail rises when braking). */
+  headlightIntensity: 1.5,
+  /** Goal flash point-light peak intensity and confetti count scale. */
+  goalFlashIntensity: 260,
+  /** Vignette strength of the final shader pass (0 = off). */
+  vignetteStrength: 0.22,
+} as const;
+
 export const MATCH = {
   durationSec: 300, // 05:00
   kickoffCountdownSec: 3,
