@@ -26,6 +26,8 @@ export class CarEntity {
   private lastSteer = 0;
 
   private airTime = 0;
+  private groundedGraceTimer = 0;
+  private jumpBufferTimer = 0;
   private canFlip = false;
   private isFlipping = false;
   private flipTimer = 0;
@@ -60,6 +62,8 @@ export class CarEntity {
     this.body.angularVelocity.set(0, 0, 0);
     this.body.quaternion.setFromEuler(0, yaw, 0);
     this.airTime = 0;
+    this.groundedGraceTimer = CAR.coyoteTimeSec;
+    this.jumpBufferTimer = 0;
     this.canFlip = false;
     this.isFlipping = false;
     this.flipTimer = 0;
@@ -81,6 +85,7 @@ export class CarEntity {
 
     if (this.isGrounded) {
       this.airTime = 0;
+      this.groundedGraceTimer = CAR.coyoteTimeSec;
       this.canFlip = false;
       if (this.isFlipping && this.flipTimer > 0.15) {
         this.isFlipping = false;
@@ -88,9 +93,14 @@ export class CarEntity {
       }
     } else {
       this.airTime += dt;
+      this.groundedGraceTimer = Math.max(0, this.groundedGraceTimer - dt);
       if (this.airTime > CAR.flipWindowSec) {
         this.canFlip = false;
       }
+    }
+
+    if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
     if (this.isFlipping) {
@@ -104,6 +114,7 @@ export class CarEntity {
     if (!canMove) {
       this.isBoosting = false;
       this.lastSteer = 0;
+      this.jumpBufferTimer = 0;
       this.body.velocity.x *= 0.85;
       this.body.velocity.z *= 0.85;
       return;
@@ -111,6 +122,7 @@ export class CarEntity {
 
     const throttle = Math.max(-1, Math.min(1, input.throttle));
     const steer = Math.max(-1, Math.min(1, input.steer));
+    const driftHeld = Boolean(input.driftHeld);
     this.lastSteer = steer;
 
     // Boosting
@@ -128,12 +140,14 @@ export class CarEntity {
     let forwardSpeed = v.x * fwdX + v.z * fwdZ;
     let lateralSpeed = v.x * leftX + v.z * leftZ;
 
-    // Turning (responsive even at low speeds)
+    // Turning (responsive at low speed + tighter powerslide when holding drift)
     const speedRatio = Math.min(1, Math.abs(forwardSpeed) / 10);
-    const turnRate = CAR.minTurnRate + (CAR.maxTurnRate - CAR.minTurnRate) * speedRatio;
+    const baseTurnRate = CAR.minTurnRate + (CAR.maxTurnRate - CAR.minTurnRate) * speedRatio;
+    const turnRate =
+      this.isGrounded && driftHeld ? baseTurnRate * CAR.driftTurnMultiplier : baseTurnRate;
     const steerSign = forwardSpeed < -1.0 ? -1 : 1;
     if (Math.abs(steer) > 0.01) {
-      const airScale = this.isGrounded ? 1 : 0.7;
+      const airScale = this.isGrounded ? 1 : 0.72;
       this.yaw += steer * steerSign * turnRate * airScale * dt;
       this.body.quaternion.setFromEuler(0, this.yaw, 0);
     }
@@ -148,6 +162,11 @@ export class CarEntity {
       if (this.isBoosting) {
         forwardSpeed += CAR.boostAcceleration * dt;
         forwardSpeed = Math.min(forwardSpeed, CAR.boostMaxSpeed);
+      } else if (throttle > 0.05 && forwardSpeed < -0.8) {
+        // Sharp braking when reversing direction
+        forwardSpeed = Math.min(0, forwardSpeed + CAR.brakeDeceleration * dt);
+      } else if (throttle < -0.05 && forwardSpeed > 0.8) {
+        forwardSpeed = Math.max(0, forwardSpeed - CAR.brakeDeceleration * dt);
       } else if (throttle > 0.01) {
         forwardSpeed += CAR.acceleration * throttle * dt;
         forwardSpeed = Math.min(forwardSpeed, CAR.maxSpeed);
@@ -155,12 +174,13 @@ export class CarEntity {
         forwardSpeed += CAR.reverseAcceleration * throttle * dt;
         forwardSpeed = Math.max(forwardSpeed, -CAR.reverseMaxSpeed);
       } else {
-        // Gentle rolling friction when coasting
-        forwardSpeed *= Math.max(0, 1 - 2.6 * dt);
+        // Gentle rolling friction when coasting so the car glides smoothly
+        forwardSpeed *= Math.max(0, 1 - 1.0 * dt);
       }
 
-      // Strong arcade lateral grip so car tracks where it points
-      lateralSpeed *= Math.max(0, 1 - 9.0 * dt);
+      // Strong lateral grip normally; controlled slide while drifting
+      const grip = driftHeld ? CAR.driftLateralGrip : CAR.normalLateralGrip;
+      lateralSpeed *= Math.max(0, 1 - grip * dt);
     } else {
       // Airborne boost provides forward thrust and partial gravity lift
       if (this.isBoosting) {
@@ -174,13 +194,25 @@ export class CarEntity {
     v.x = nfX * forwardSpeed + nlX * lateralSpeed;
     v.z = nfZ * forwardSpeed + nlZ * lateralSpeed;
 
-    // Jump & Flip (dodge)
+    const executeJump = () => {
+      v.y = CAR.jumpSpeed;
+      this.isGrounded = false;
+      this.groundedGraceTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.airTime = 0;
+      this.canFlip = true;
+    };
+
+    // Execute buffered jump automatically on touchdown
+    if (this.isGrounded && this.jumpBufferTimer > 0) {
+      executeJump();
+      return;
+    }
+
+    // Jump (with coyote time) & Flip (dodge)
     if (input.jumpPressed) {
-      if (this.isGrounded) {
-        v.y = CAR.jumpSpeed;
-        this.isGrounded = false;
-        this.airTime = 0;
-        this.canFlip = true;
+      if (this.isGrounded || (!this.canFlip && this.groundedGraceTimer > 0)) {
+        executeJump();
       } else if (this.canFlip && this.airTime <= CAR.flipWindowSec) {
         this.canFlip = false;
         this.isFlipping = true;
@@ -202,6 +234,9 @@ export class CarEntity {
         v.x += dirX * CAR.flipImpulse;
         v.z += dirZ * CAR.flipImpulse;
         v.y = Math.max(v.y, 2.0);
+      } else {
+        // Buffer jump pressed slightly before landing
+        this.jumpBufferTimer = CAR.jumpBufferSec;
       }
     }
   }

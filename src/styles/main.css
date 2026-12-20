@@ -197,55 +197,75 @@ body,
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  padding: 0 max(18px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom))
-    max(18px, env(safe-area-inset-left));
+  padding: 0 max(16px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
   width: 100%;
+  flex: 1;
+  position: relative;
+}
+
+.joystick-hit-area {
+  position: relative;
+  width: 46%;
+  height: 100%;
+  min-height: 170px;
+  max-width: 420px;
+  pointer-events: auto;
+  touch-action: none;
 }
 
 .joystick-zone {
-  position: relative;
-  width: 148px;
-  height: 148px;
-  pointer-events: auto;
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: clamp(124px, 21vw, 176px);
+  height: clamp(124px, 21vw, 176px);
+  pointer-events: none;
   touch-action: none;
+  opacity: 0.78;
+  transition: opacity 0.12s ease;
+}
+
+.joystick-zone.active {
+  opacity: 1;
 }
 
 .joystick-base {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: rgba(15, 29, 58, 0.45);
-  border: 3px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 29, 58, 0.42);
+  border: 3px solid rgba(255, 255, 255, 0.34);
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: inset 0 0 18px rgba(0, 229, 255, 0.12);
 }
 
 .joystick-knob {
-  width: 62px;
-  height: 62px;
+  width: 44%;
+  height: 44%;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #6ce5ff, #1e90ff);
-  border: 3px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 4px 16px rgba(0, 229, 255, 0.45);
+  background: radial-gradient(circle at 35% 30%, #7de8ff, #1e90ff);
+  border: 3px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 16px rgba(0, 229, 255, 0.5);
   transform: translate3d(0, 0, 0);
 }
 
 .right-actions {
-  display: flex;
-  align-items: flex-end;
-  gap: 14px;
+  position: relative;
+  width: clamp(190px, 31vw, 265px);
+  height: clamp(170px, 29vw, 235px);
   pointer-events: auto;
 }
 
 .action-btn {
-  width: 86px;
-  height: 86px;
+  position: absolute;
   border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.45);
+  border: 3px solid rgba(255, 255, 255, 0.48);
   color: #ffffff;
   font-weight: 900;
-  font-size: 13px;
+  font-size: clamp(11px, 1.8vw, 14px);
   letter-spacing: 0.4px;
   display: flex;
   flex-direction: column;
@@ -255,18 +275,38 @@ body,
   touch-action: none;
   cursor: pointer;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-}
-
-.action-btn.jump-btn {
-  background: radial-gradient(circle at 35% 30%, #3ca6ff, #1454b8);
+  transition: transform 0.08s ease, box-shadow 0.12s ease, filter 0.12s ease;
 }
 
 .action-btn.boost-btn {
-  width: 102px;
-  height: 102px;
+  right: 0;
+  bottom: 0;
+  width: clamp(92px, 15vw, 126px);
+  height: clamp(92px, 15vw, 126px);
   background: radial-gradient(circle at 35% 30%, #ffd166, #ff6d00);
-  position: relative;
   overflow: hidden;
+}
+
+.action-btn.jump-btn {
+  right: clamp(98px, 16vw, 138px);
+  bottom: clamp(10px, 2vw, 22px);
+  width: clamp(78px, 13vw, 108px);
+  height: clamp(78px, 13vw, 108px);
+  background: radial-gradient(circle at 35% 30%, #3ca6ff, #1454b8);
+}
+
+.action-btn.jump-btn.flip-ready {
+  background: radial-gradient(circle at 35% 30%, #6ce5ff, #0099ff);
+  border-color: #ffffff;
+  box-shadow: 0 0 22px rgba(0, 229, 255, 0.85);
+}
+
+.action-btn.drift-btn {
+  right: clamp(14px, 3vw, 24px);
+  bottom: clamp(102px, 16.5vw, 138px);
+  width: clamp(66px, 10.8vw, 90px);
+  height: clamp(66px, 10.8vw, 90px);
+  background: radial-gradient(circle at 35% 30%, #c084fc, #6d28d9);
 }
 
 .boost-fill-bar {
@@ -501,21 +541,34 @@ body,
 
 /* Smaller phones landscape adjustments */
 @media (max-height: 460px) {
+  .joystick-hit-area {
+    min-height: 130px;
+  }
   .joystick-zone {
-    width: 120px;
-    height: 120px;
+    width: 118px;
+    height: 118px;
+    left: 6px;
+    bottom: 4px;
   }
-  .joystick-knob {
-    width: 52px;
-    height: 52px;
-  }
-  .action-btn.jump-btn {
-    width: 72px;
-    height: 72px;
+  .right-actions {
+    width: 196px;
+    height: 162px;
   }
   .action-btn.boost-btn {
-    width: 84px;
-    height: 84px;
+    width: 86px;
+    height: 86px;
+  }
+  .action-btn.jump-btn {
+    right: 92px;
+    bottom: 8px;
+    width: 74px;
+    height: 74px;
+  }
+  .action-btn.drift-btn {
+    right: 10px;
+    bottom: 92px;
+    width: 62px;
+    height: 62px;
   }
   .score-num {
     font-size: 20px;

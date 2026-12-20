@@ -86,6 +86,11 @@ export class GameApp {
       onGoalScored: (team) => {
         this.sfx.playGoalHorn();
         this.renderer.triggerGoalExplosionFX(team);
+        try {
+          navigator.vibrate?.(35);
+        } catch {
+          // Ignore unsupported haptics
+        }
       },
     });
 
@@ -244,6 +249,11 @@ export class GameApp {
 
           if (pendingJump) {
             this.sfx.playJump();
+            try {
+              navigator.vibrate?.(12);
+            } catch {
+              // Ignore unsupported haptics
+            }
           }
 
           const stepHumanInput = { ...humanInput, jumpPressed: pendingJump };
@@ -333,7 +343,7 @@ export class GameApp {
       safeDt,
     );
     this.renderer.render();
-    this.hud.render(afterSnap, humanState.boost);
+    this.hud.render(afterSnap, humanState.boost, humanState.canFlip);
 
     return afterSnap;
   }

@@ -23,6 +23,7 @@ export interface CarInput {
   steer: number; // -1..1 (+1 = turn left in right-handed Y-up yaw)
   jumpPressed: boolean;
   boostHeld: boolean;
+  driftHeld?: boolean;
 }
 
 export interface CarState {

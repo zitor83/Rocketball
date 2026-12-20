@@ -13,15 +13,17 @@ export function mapTouchJoystickToDrive(
   const x = Math.abs(normX) < STICK_DEADZONE ? 0 : clamp(normX, -1, 1);
   const y = Math.abs(normY) < STICK_DEADZONE ? 0 : clamp(normY, -1, 1);
 
+  // Progressive steering curve for fine aiming near center and full lock at the edge
+  const curvedX = Math.sign(x) * Math.pow(Math.abs(x), 1.35);
   // In our right-handed Y-up system (+Z forward, +X left), pushing right (x > 0) turns right (steer < 0)
-  const steer = -x;
+  const steer = -curvedX;
 
   if (y < -0.25) {
     return { throttle: y, steer };
   }
 
   // Gentle auto-forward assist when pushing sideways so the car never stalls while steering
-  const throttle = clamp(Math.max(y, 0.6 * Math.abs(x)), 0, 1);
+  const throttle = clamp(Math.max(y, 0.65 * Math.abs(x)), 0, 1);
   return { throttle, steer };
 }
 
@@ -30,6 +32,7 @@ export class InputManager {
   private touchStickX = 0;
   private touchStickY = 0;
   private touchBoostHeld = false;
+  private touchDriftHeld = false;
   private pendingTouchJump = false;
   private pendingKeyJump = false;
   private pendingCameraToggle = false;
@@ -97,6 +100,10 @@ export class InputManager {
     this.touchBoostHeld = held;
   }
 
+  setTouchDrift(held: boolean): void {
+    this.touchDriftHeld = held;
+  }
+
   triggerTouchJump(): void {
     this.pendingTouchJump = true;
   }
@@ -111,6 +118,7 @@ export class InputManager {
     this.touchStickX = 0;
     this.touchStickY = 0;
     this.touchBoostHeld = false;
+    this.touchDriftHeld = false;
     this.pendingTouchJump = false;
     this.pendingKeyJump = false;
     this.pendingCameraToggle = false;
@@ -125,6 +133,7 @@ export class InputManager {
     throttle: number;
     steer: number;
     boostHeld: boolean;
+    driftHeld: boolean;
     jumpEdge: boolean;
     camEdge: boolean;
     pauseEdge: boolean;
@@ -135,6 +144,7 @@ export class InputManager {
         throttle: 0,
         steer: 0,
         boostHeld: false,
+        driftHeld: false,
         jumpEdge: false,
         camEdge: false,
         pauseEdge: false,
@@ -152,6 +162,7 @@ export class InputManager {
         throttle: 0,
         steer: 0,
         boostHeld: false,
+        driftHeld: false,
         jumpEdge: false,
         camEdge: false,
         pauseEdge: false,
@@ -168,6 +179,7 @@ export class InputManager {
 
     const jumpHeld = Boolean(pad.buttons[0]?.pressed); // Cross / A
     const boostHeld = Boolean(pad.buttons[1]?.pressed || pad.buttons[5]?.pressed); // Circle / B or R1
+    const driftHeld = Boolean(pad.buttons[2]?.pressed || pad.buttons[4]?.pressed); // Square / X or L1
     const camHeld = Boolean(pad.buttons[3]?.pressed); // Triangle / Y
     const pauseHeld = Boolean(pad.buttons[9]?.pressed); // Options / Start
 
@@ -179,8 +191,13 @@ export class InputManager {
     this.prevPadCam = camHeld;
     this.prevPadPause = pauseHeld;
 
-    const active = Math.abs(throttle) > 0.05 || Math.abs(steer) > 0.05 || boostHeld || jumpHeld;
-    return { active, throttle, steer, boostHeld, jumpEdge, camEdge, pauseEdge };
+    const active =
+      Math.abs(throttle) > 0.05 ||
+      Math.abs(steer) > 0.05 ||
+      boostHeld ||
+      driftHeld ||
+      jumpHeld;
+    return { active, throttle, steer, boostHeld, driftHeld, jumpEdge, camEdge, pauseEdge };
   }
 
   poll(onToggleCamera: () => void, onTogglePause: () => void): CarInput {
@@ -203,6 +220,11 @@ export class InputManager {
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
     const keyBoost =
       this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyJ');
+    const keyDrift =
+      this.keys.has('KeyQ') ||
+      this.keys.has('KeyE') ||
+      this.keys.has('ControlLeft') ||
+      this.keys.has('ControlRight');
 
     const touch = mapTouchJoystickToDrive(this.touchStickX, this.touchStickY);
 
@@ -224,8 +246,9 @@ export class InputManager {
     this.pendingKeyJump = false;
 
     const boostHeld = this.touchBoostHeld || keyBoost || pad.boostHeld;
+    const driftHeld = this.touchDriftHeld || keyDrift || pad.driftHeld;
 
-    return { throttle, steer, jumpPressed, boostHeld };
+    return { throttle, steer, jumpPressed, boostHeld, driftHeld };
   }
 
   dispose(): void {

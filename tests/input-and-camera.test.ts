@@ -27,6 +27,7 @@ describe('InputManager & CameraRig', () => {
       steer: 0,
       jumpPressed: false,
       boostHeld: false,
+      driftHeld: false,
     });
     input.dispose();
   });

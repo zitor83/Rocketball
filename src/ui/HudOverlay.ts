@@ -44,6 +44,10 @@ export class HudOverlay {
   private readonly boostFillEl: HTMLElement;
   private readonly boostBtn: HTMLButtonElement;
   private readonly jumpBtn: HTMLButtonElement;
+  private readonly jumpIconEl: HTMLElement;
+  private readonly jumpLabelEl: HTMLElement;
+  private readonly driftBtn: HTMLButtonElement;
+  private readonly joystickHitArea: HTMLElement;
   private readonly joystickZone: HTMLElement;
   private readonly joystickKnob: HTMLElement;
 
@@ -60,8 +64,11 @@ export class HudOverlay {
   private readonly selectedColorNameEl: HTMLElement;
 
   private joystickPointerId: number | null = null;
+  private joystickOriginX = 0;
+  private joystickOriginY = 0;
   private boostPointerId: number | null = null;
   private jumpPointerId: number | null = null;
+  private driftPointerId: number | null = null;
   private unbindReset: (() => void) | null = null;
   private touchControlsVisible = false;
 
@@ -94,15 +101,21 @@ export class HudOverlay {
       </div>
 
       <div class="touch-controls" data-touch-controls>
-        <div class="joystick-zone" data-joystick>
-          <div class="joystick-base">
-            <div class="joystick-knob" data-knob></div>
+        <div class="joystick-hit-area" data-joystick-area>
+          <div class="joystick-zone" data-joystick>
+            <div class="joystick-base">
+              <div class="joystick-knob" data-knob></div>
+            </div>
           </div>
         </div>
         <div class="right-actions">
+          <button type="button" class="action-btn drift-btn" data-drift>
+            <span>🔄</span>
+            <span>DERRAPE</span>
+          </button>
           <button type="button" class="action-btn jump-btn" data-jump>
-            <span>⬆️</span>
-            <span>SALTO</span>
+            <span data-jump-icon>⬆️</span>
+            <span data-jump-label>SALTO</span>
           </button>
           <button type="button" class="action-btn boost-btn" data-boost>
             <div class="boost-fill-bar" data-boost-fill></div>
@@ -126,6 +139,10 @@ export class HudOverlay {
     this.boostFillEl = this.hudLayer.querySelector('[data-boost-fill]')!;
     this.boostBtn = this.hudLayer.querySelector('[data-boost]')!;
     this.jumpBtn = this.hudLayer.querySelector('[data-jump]')!;
+    this.jumpIconEl = this.hudLayer.querySelector('[data-jump-icon]')!;
+    this.jumpLabelEl = this.hudLayer.querySelector('[data-jump-label]')!;
+    this.driftBtn = this.hudLayer.querySelector('[data-drift]')!;
+    this.joystickHitArea = this.hudLayer.querySelector('[data-joystick-area]')!;
     this.joystickZone = this.hudLayer.querySelector('[data-joystick]')!;
     this.joystickKnob = this.hudLayer.querySelector('[data-knob]')!;
 
@@ -149,9 +166,10 @@ export class HudOverlay {
           <div class="color-swatches">${swatchesHtml}</div>
         </div>
         <div class="controls-summary">
-          <span class="controls-pill">🕹️ Joystick izq. / WASD</span>
+          <span class="controls-pill">🕹️ Joystick flotante / WASD</span>
           <span class="controls-pill">🚀 Turbo (Shift / R1)</span>
           <span class="controls-pill">⬆️ Salto y Flip (Espacio / ✕)</span>
+          <span class="controls-pill">🔄 Derrape (Q/E / L1)</span>
           <span class="controls-pill">🎥 Cámara (C / △)</span>
         </div>
         <button type="button" class="primary-btn" data-start>¡JUGAR PARTIDO 3 vs 3!</button>
@@ -225,9 +243,15 @@ export class HudOverlay {
     this.joystickPointerId = null;
     this.boostPointerId = null;
     this.jumpPointerId = null;
+    this.driftPointerId = null;
+    this.joystickZone.classList.remove('active');
+    this.joystickZone.style.left = '';
+    this.joystickZone.style.bottom = '';
+    this.joystickZone.style.top = '';
     this.joystickKnob.style.transform = 'translate3d(0, 0, 0)';
     this.boostBtn.classList.remove('pressed');
     this.jumpBtn.classList.remove('pressed');
+    this.driftBtn.classList.remove('pressed');
   }
 
   dispose(): void {
@@ -279,14 +303,12 @@ export class HudOverlay {
     this.camBtn.addEventListener('click', () => this.callbacks.onToggleCamera());
     this.pauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
 
-    // Multi-touch Joystick
+    // Multi-touch Floating Joystick (anchors wherever left thumb touches down)
     const updateStickFromEvent = (e: PointerEvent) => {
       const rect = this.joystickZone.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const maxR = Math.max(24, rect.width / 2 - 22);
-      const dx = e.clientX - cx;
-      const dy = e.clientY - cy;
+      const maxR = Math.max(28, (rect.width || 136) / 2 - 22);
+      const dx = e.clientX - this.joystickOriginX;
+      const dy = e.clientY - this.joystickOriginY;
       const dist = Math.hypot(dx, dy);
       const clampedDist = Math.min(dist, maxR);
       const nx = dist > 0 ? (dx / dist) * (clampedDist / maxR) : 0;
@@ -299,31 +321,73 @@ export class HudOverlay {
 
     const resetStick = () => {
       this.joystickPointerId = null;
+      this.joystickZone.classList.remove('active');
+      this.joystickZone.style.left = '';
+      this.joystickZone.style.bottom = '';
+      this.joystickZone.style.top = '';
       this.joystickKnob.style.transform = 'translate3d(0, 0, 0)';
       this.input.setTouchStick(0, 0);
     };
 
-    this.joystickZone.addEventListener('pointerdown', (e) => {
+    this.joystickHitArea.addEventListener('pointerdown', (e) => {
       if (this.joystickPointerId !== null) return;
       this.joystickPointerId = e.pointerId;
-      this.joystickZone.setPointerCapture?.(e.pointerId);
+      this.joystickHitArea.setPointerCapture?.(e.pointerId);
+
+      const areaRect = this.joystickHitArea.getBoundingClientRect();
+      const zoneW = this.joystickZone.offsetWidth || 136;
+      const zoneH = this.joystickZone.offsetHeight || 136;
+      const localX = e.clientX - areaRect.left;
+      const localY = e.clientY - areaRect.top;
+      this.joystickOriginX = e.clientX;
+      this.joystickOriginY = e.clientY;
+      this.joystickZone.style.left = `${localX - zoneW / 2}px`;
+      this.joystickZone.style.top = `${localY - zoneH / 2}px`;
+      this.joystickZone.style.bottom = 'auto';
+      this.joystickZone.classList.add('active');
       updateStickFromEvent(e);
     });
-    this.joystickZone.addEventListener('pointermove', (e) => {
+    this.joystickHitArea.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.joystickPointerId) return;
       updateStickFromEvent(e);
     });
-    this.joystickZone.addEventListener('pointerup', (e) => {
+    this.joystickHitArea.addEventListener('pointerup', (e) => {
       if (e.pointerId !== this.joystickPointerId) return;
       resetStick();
     });
-    this.joystickZone.addEventListener('pointercancel', (e) => {
+    this.joystickHitArea.addEventListener('pointercancel', (e) => {
       if (e.pointerId !== this.joystickPointerId) return;
       resetStick();
     });
-    this.joystickZone.addEventListener('lostpointercapture', (e) => {
+    this.joystickHitArea.addEventListener('lostpointercapture', (e) => {
       if (e.pointerId !== this.joystickPointerId) return;
       resetStick();
+    });
+
+    // Multi-touch Drift button
+    const releaseDrift = () => {
+      this.driftPointerId = null;
+      this.driftBtn.classList.remove('pressed');
+      this.input.setTouchDrift(false);
+    };
+    this.driftBtn.addEventListener('pointerdown', (e) => {
+      if (this.driftPointerId !== null) return;
+      this.driftPointerId = e.pointerId;
+      this.driftBtn.setPointerCapture?.(e.pointerId);
+      this.driftBtn.classList.add('pressed');
+      this.input.setTouchDrift(true);
+    });
+    this.driftBtn.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this.driftPointerId) return;
+      releaseDrift();
+    });
+    this.driftBtn.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this.driftPointerId) return;
+      releaseDrift();
+    });
+    this.driftBtn.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId !== this.driftPointerId) return;
+      releaseDrift();
     });
 
     // Multi-touch Boost button
@@ -379,9 +443,13 @@ export class HudOverlay {
     });
   }
 
-  render(snapshot: MatchSnapshot, playerBoost: number): void {
+  render(snapshot: MatchSnapshot, playerBoost: number, canFlip = false): void {
     this.scoreBlueEl.textContent = String(snapshot.scoreBlue);
     this.scoreOrangeEl.textContent = String(snapshot.scoreOrange);
+
+    this.jumpBtn.classList.toggle('flip-ready', canFlip);
+    this.jumpIconEl.textContent = canFlip ? '⚡' : '⬆️';
+    this.jumpLabelEl.textContent = canFlip ? 'FLIP' : 'SALTO';
 
     if (snapshot.isOvertime) {
       this.clockEl.textContent = `+${formatClock(snapshot.overtimeElapsedSec)}`;
