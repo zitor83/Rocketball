@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: './',
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
@@ -14,6 +15,8 @@ export default defineConfig({
         background_color: '#0b1224',
         display: 'standalone',
         orientation: 'landscape',
+        start_url: './',
+        scope: './',
         lang: 'es',
         icons: [
           {

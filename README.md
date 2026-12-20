@@ -17,6 +17,10 @@ Videojuego web 3D estilo *Rocket League* (PWA instalable en horizontal) pensado 
 - **Mando Bluetooth (PlayStation / Xbox):** Stick izquierdo dirección, `R2` acelerar, `L2` marcha atrás, `Cruz/A` salto y *flip*, `Círculo/B` o `R1` turbo, `Triángulo/Y` cámara, `Options` pausa.
 - **Teclado:** `WASD` / Flechas, `Espacio` salto y *flip*, `Shift` o `J` turbo, `C` cámara, `Escape` / `P` pausa.
 
+## Despliegue en GitHub Pages
+
+El proyecto se publica automáticamente en `https://zitor83.github.io/Rocketball/` mediante el workflow [deploy.yml](.github/workflows/deploy.yml) en cada `push` a `main` (ejecuta tests, compila `dist/` y despliega en GitHub Pages).
+
 ## Cómo ejecutarlo en local y probarlo en el móvil/tablet
 
 ```bash
