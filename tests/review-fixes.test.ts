@@ -21,6 +21,7 @@ function mockCar(
     position: { x, y: 0.65, z },
     velocity: { x: 0, y: 0, z: 0 },
     yaw,
+    steerAngle: 0,
     boost: 33,
     isGrounded: true,
     canFlip: false,
@@ -55,6 +56,8 @@ describe('Final review critical & important fixes', () => {
       onToggleCamera: () => {},
       onTogglePause: () => {},
       onToggleMute: () => false,
+      onSelectCarColor: () => {},
+      onToggleGraphicsQuality: () => 'high',
     });
 
     const boostBtn = root.querySelector('[data-boost]') as HTMLButtonElement;

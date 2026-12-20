@@ -41,6 +41,7 @@ describe('InputManager & CameraRig', () => {
       position: { x: 32, y: 0.65, z: -47 },
       velocity: { x: 0, y: 0, z: 0 },
       yaw: 0,
+      steerAngle: 0,
       boost: 33,
       isGrounded: true,
       canFlip: false,

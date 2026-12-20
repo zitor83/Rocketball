@@ -1,6 +1,6 @@
-import { MATCH } from '../config/constants';
+import { CAR_COLOR_PRESETS, getCarColorPreset, MATCH } from '../config/constants';
 import type { InputManager } from '../input/InputManager';
-import type { MatchSnapshot } from '../types/game';
+import type { GraphicsQuality, MatchSnapshot } from '../types/game';
 
 export interface HudCallbacks {
   onStartMatch: () => void;
@@ -8,6 +8,17 @@ export interface HudCallbacks {
   onToggleCamera: () => void;
   onTogglePause: () => void;
   onToggleMute: () => boolean;
+  onSelectCarColor: (colorId: string) => void;
+  onToggleGraphicsQuality: () => GraphicsQuality;
+}
+
+export interface HudInitialOptions {
+  initialColorId?: string;
+  initialGraphicsQuality?: GraphicsQuality;
+}
+
+function graphicsLabel(quality: GraphicsQuality): string {
+  return quality === 'high' ? 'Gráficos: Alto (Neón)' : 'Gráficos: Normal';
 }
 
 export function formatClock(seconds: number): string {
@@ -44,6 +55,9 @@ export class HudOverlay {
   private readonly finishScoreOrangeEl: HTMLElement;
   private readonly finishStatsEl: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly graphicsButtons: HTMLButtonElement[] = [];
+  private readonly colorButtons: HTMLButtonElement[] = [];
+  private readonly selectedColorNameEl: HTMLElement;
 
   private joystickPointerId: number | null = null;
   private boostPointerId: number | null = null;
@@ -55,7 +69,10 @@ export class HudOverlay {
     container: HTMLElement,
     private readonly input: InputManager,
     private readonly callbacks: HudCallbacks,
+    options: HudInitialOptions = {},
   ) {
+    const initialColor = getCarColorPreset(options.initialColorId ?? 'blue');
+    const initialQuality: GraphicsQuality = options.initialGraphicsQuality ?? 'high';
     this.hudLayer = document.createElement('div');
     this.hudLayer.className = 'hud-layer';
     this.hudLayer.innerHTML = `
@@ -113,12 +130,24 @@ export class HudOverlay {
     this.joystickKnob = this.hudLayer.querySelector('[data-knob]')!;
 
     // Start Modal
+    const swatchesHtml = CAR_COLOR_PRESETS.map(
+      (preset) =>
+        `<button type="button" class="color-swatch${preset.id === initialColor.id ? ' selected' : ''}" data-color-id="${preset.id}" title="${preset.name}" aria-label="${preset.name}" style="background:${preset.swatch};"></button>`,
+    ).join('');
+
     this.startModal = document.createElement('div');
     this.startModal.className = 'modal-overlay';
     this.startModal.innerHTML = `
       <div class="modal-card">
         <h1 class="modal-title">ROCKETBALL</h1>
         <p class="modal-subtitle">Partido clásico 3 contra 3 de 5 minutos contra la máquina, listo para móvil, tablet o mando Bluetooth.</p>
+        <div class="picker-block">
+          <div class="picker-header">
+            <span>Color de tu coche</span>
+            <span class="picker-selected-name" data-color-name>${initialColor.name}</span>
+          </div>
+          <div class="color-swatches">${swatchesHtml}</div>
+        </div>
         <div class="controls-summary">
           <span class="controls-pill">🕹️ Joystick izq. / WASD</span>
           <span class="controls-pill">🚀 Turbo (Shift / R1)</span>
@@ -126,8 +155,16 @@ export class HudOverlay {
           <span class="controls-pill">🎥 Cámara (C / △)</span>
         </div>
         <button type="button" class="primary-btn" data-start>¡JUGAR PARTIDO 3 vs 3!</button>
+        <button type="button" class="gfx-chip-btn" data-graphics>${graphicsLabel(initialQuality)}</button>
       </div>
     `;
+    this.selectedColorNameEl = this.startModal.querySelector('[data-color-name]')!;
+    this.colorButtons.push(
+      ...Array.from(this.startModal.querySelectorAll<HTMLButtonElement>('[data-color-id]')),
+    );
+    this.graphicsButtons.push(
+      ...Array.from(this.startModal.querySelectorAll<HTMLButtonElement>('[data-graphics]')),
+    );
 
     // Pause Modal
     this.pauseModal = document.createElement('div');
@@ -138,9 +175,13 @@ export class HudOverlay {
         <button type="button" class="primary-btn" data-resume>Reanudar partido</button>
         <button type="button" class="secondary-btn" data-restart-pause>Reiniciar partido</button>
         <button type="button" class="secondary-btn" data-mute>Sonido: SÍ</button>
+        <button type="button" class="secondary-btn" data-graphics>${graphicsLabel(initialQuality)}</button>
       </div>
     `;
     this.muteBtn = this.pauseModal.querySelector('[data-mute]')!;
+    this.graphicsButtons.push(
+      ...Array.from(this.pauseModal.querySelectorAll<HTMLButtonElement>('[data-graphics]')),
+    );
 
     // Finish Modal
     this.finishModal = document.createElement('div');
@@ -212,6 +253,28 @@ export class HudOverlay {
       const muted = this.callbacks.onToggleMute();
       this.muteBtn.textContent = muted ? 'Sonido: NO' : 'Sonido: SÍ';
     });
+
+    for (const btn of this.colorButtons) {
+      btn.addEventListener('click', () => {
+        const colorId = btn.dataset.colorId ?? 'blue';
+        const preset = getCarColorPreset(colorId);
+        for (const other of this.colorButtons) {
+          other.classList.toggle('selected', other === btn);
+        }
+        this.selectedColorNameEl.textContent = preset.name;
+        this.callbacks.onSelectCarColor(preset.id);
+      });
+    }
+
+    for (const btn of this.graphicsButtons) {
+      btn.addEventListener('click', () => {
+        const nextQuality = this.callbacks.onToggleGraphicsQuality();
+        const label = graphicsLabel(nextQuality);
+        for (const other of this.graphicsButtons) {
+          other.textContent = label;
+        }
+      });
+    }
 
     this.camBtn.addEventListener('click', () => this.callbacks.onToggleCamera());
     this.pauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());

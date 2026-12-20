@@ -1,136 +1,278 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ARENA, BALL } from '../config/constants';
-import type { BallState, BoostPadState, CarState, Team } from '../types/game';
+import type { BallState, BoostPadState, CarState, GraphicsQuality, Team, Vec3 } from '../types/game';
 import type { CameraPose } from './CameraRig';
+
+export interface CarColorOverride {
+  body: number;
+  accent: number;
+}
 
 export function computeBallShadowScale(ballY: number): number {
   const heightAboveGround = Math.max(0, ballY - BALL.radius);
   return Math.max(0.35, 1.0 - heightAboveGround * 0.048);
 }
 
-export function buildCarMeshGroup(team: Team, isHuman: boolean): THREE.Group {
+let cachedBlobShadowTex: THREE.CanvasTexture | null = null;
+function getBlobShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedBlobShadowTex) return cachedBlobShadowTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(64, 64, 12, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.35)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  cachedBlobShadowTex = new THREE.CanvasTexture(canvas);
+  return cachedBlobShadowTex;
+}
+
+function createOctaneBodyGeometry(): THREE.ExtrudeGeometry {
+  // Side profile in X-Y (X = rear(-2.1) -> nose(+2.1), Y = height); rotated so +Z is forward
+  const shape = new THREE.Shape();
+  shape.moveTo(-2.05, -0.32);
+  shape.lineTo(2.05, -0.32);
+  shape.lineTo(2.12, -0.04);
+  shape.lineTo(1.75, 0.16);
+  shape.lineTo(0.85, 0.28);
+  shape.lineTo(0.2, 0.78);
+  shape.lineTo(-0.78, 0.82);
+  shape.lineTo(-1.45, 0.38);
+  shape.lineTo(-2.05, 0.28);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 1.72,
+    bevelEnabled: true,
+    bevelThickness: 0.12,
+    bevelSize: 0.08,
+    bevelSegments: 2,
+  });
+  // Center width on Z, then rotate so nose points along +Z and width spans X
+  geo.translate(0, 0, -0.86);
+  geo.rotateY(-Math.PI / 2);
+  return geo;
+}
+
+let cachedOctaneGeo: THREE.ExtrudeGeometry | null = null;
+function getOctaneGeometry(): THREE.ExtrudeGeometry {
+  if (!cachedOctaneGeo) {
+    cachedOctaneGeo = createOctaneBodyGeometry();
+  }
+  return cachedOctaneGeo;
+}
+
+export function buildCarMeshGroup(
+  team: Team,
+  isHuman: boolean,
+  colorOverride?: CarColorOverride,
+): THREE.Group {
   const root = new THREE.Group();
   const pivot = new THREE.Group();
   pivot.name = 'bodyPivot';
 
-  const bodyColor = team === 'blue' ? (isHuman ? 0x1e90ff : 0x2f6be8) : 0xff7a18;
-  const accentColor = team === 'blue' ? 0x00e5ff : 0xffc107;
+  const bodyColor =
+    colorOverride?.body ?? (team === 'blue' ? (isHuman ? 0x1e90ff : 0x2f6be8) : 0xff7a18);
+  const accentColor = colorOverride?.accent ?? (team === 'blue' ? 0x00e5ff : 0xffc107);
 
-  const chassisMat = new THREE.MeshStandardMaterial({
+  const paintMat = new THREE.MeshStandardMaterial({
     color: bodyColor,
-    metalness: 0.45,
-    roughness: 0.32,
+    metalness: 0.55,
+    roughness: 0.28,
   });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x0d1b2a,
-    metalness: 0.7,
-    roughness: 0.15,
+    color: 0x0a1628,
+    metalness: 0.85,
+    roughness: 0.12,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: accentColor,
     emissive: accentColor,
-    emissiveIntensity: 0.35,
-    roughness: 0.3,
+    emissiveIntensity: 0.42,
+    metalness: 0.4,
+    roughness: 0.25,
   });
-  const wheelMat = new THREE.MeshStandardMaterial({
-    color: 0x171a21,
-    roughness: 0.85,
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2434,
+    metalness: 0.7,
+    roughness: 0.4,
   });
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: accentColor,
-    metalness: 0.6,
-    roughness: 0.3,
+  const tireMat = new THREE.MeshStandardMaterial({
+    color: 0x151820,
+    roughness: 0.88,
   });
 
-  // Lower chassis (+Z is forward)
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.72, 4.15), chassisMat);
-  chassis.position.set(0, 0.05, 0);
-  chassis.castShadow = true;
-  pivot.add(chassis);
+  // Sculpted Octane-style shell
+  const shell = new THREE.Mesh(getOctaneGeometry(), paintMat);
+  shell.position.y = 0.08;
+  pivot.add(shell);
 
-  // Sloped nose bumper accent
-  const bumper = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.25, 0.45), accentMat);
-  bumper.position.set(0, -0.1, 1.98);
-  pivot.add(bumper);
+  // Racing hood stripe
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 1.35), accentMat);
+  stripe.position.set(0, 0.31, 1.35);
+  stripe.rotation.x = 0.11;
+  pivot.add(stripe);
 
-  // Cabin
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.56, 1.95), glassMat);
-  cabin.position.set(0, 0.62, -0.15);
-  pivot.add(cabin);
+  // Windshield visor
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.42, 0.82), glassMat);
+  windshield.position.set(0, 0.62, 0.36);
+  windshield.rotation.x = -0.62;
+  pivot.add(windshield);
 
-  // Roof cap
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.12, 1.25), chassisMat);
-  roof.position.set(0, 0.92, -0.2);
-  pivot.add(roof);
+  // Side windows
+  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.32, 0.96), glassMat);
+  sideGlass.position.set(0, 0.62, -0.32);
+  pivot.add(sideGlass);
 
-  // Rear spoiler
-  const spoilerWing = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.1, 0.55), accentMat);
-  spoilerWing.position.set(0, 0.78, -1.85);
-  pivot.add(spoilerWing);
+  // Front splitter accent
+  const splitter = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.14, 0.32), accentMat);
+  splitter.position.set(0, -0.18, 2.02);
+  pivot.add(splitter);
+
+  // Rear spoiler + twin struts
+  const strutGeo = new THREE.BoxGeometry(0.14, 0.46, 0.28);
+  const strutL = new THREE.Mesh(strutGeo, darkMetalMat);
+  strutL.position.set(-0.62, 0.54, -1.86);
+  const strutR = strutL.clone();
+  strutR.position.x = 0.62;
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.1, 0.52), accentMat);
+  wing.position.set(0, 0.82, -1.96);
+  wing.rotation.x = 0.12;
+  pivot.add(strutL, strutR, wing);
 
   // Headlights
-  const lightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const headL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 0.12), lightMat);
-  headL.position.set(-0.62, 0.12, 2.08);
+  const headMat = new THREE.MeshBasicMaterial({ color: 0xe6f9ff });
+  const headL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.1), headMat);
+  headL.position.set(-0.62, 0.08, 2.13);
   const headR = headL.clone();
   headR.position.x = 0.62;
   pivot.add(headL, headR);
 
-  // Boost flame cone (toggled when car.isBoosting)
-  const flameGeo = new THREE.ConeGeometry(0.42, 2.2, 8);
+  // Red brake/tail lights
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2d55 });
+  const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.12, 0.1), tailMat);
+  tailL.position.set(-0.56, 0.18, -2.13);
+  const tailR = tailL.clone();
+  tailR.position.x = 0.56;
+  pivot.add(tailL, tailR);
+
+  // Twin exhaust pipes
+  const exhaustGeo = new THREE.CylinderGeometry(0.13, 0.16, 0.36, 8);
+  exhaustGeo.rotateX(Math.PI / 2);
+  const exL = new THREE.Mesh(exhaustGeo, darkMetalMat);
+  exL.position.set(-0.42, -0.06, -2.16);
+  const exR = exL.clone();
+  exR.position.x = 0.42;
+  pivot.add(exL, exR);
+
+  // Boost flame cone
+  const flameGeo = new THREE.ConeGeometry(0.44, 2.4, 8);
   flameGeo.rotateX(-Math.PI / 2);
   const flameMat = new THREE.MeshBasicMaterial({
     color: 0xffd166,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.92,
   });
   const flame = new THREE.Mesh(flameGeo, flameMat);
   flame.name = 'boostFlame';
-  flame.position.set(0, 0.02, -3.15);
+  flame.position.set(0, -0.04, -3.35);
   flame.visible = false;
   pivot.add(flame);
 
-  // 4 Wheels directly on root (stay aligned cleanly with chassis height)
-  const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.36, 12);
-  wheelGeo.rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.38, 8);
+  // Wheels: front wheels sit inside steering pivots; all 4 roll
+  const tireGeo = new THREE.CylinderGeometry(0.47, 0.47, 0.38, 14);
+  tireGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.41, 6);
   rimGeo.rotateZ(Math.PI / 2);
-  const wheelOffsets: Array<[number, number]> = [
-    [-1.08, 1.3],
-    [1.08, 1.3],
-    [-1.08, -1.3],
-    [1.08, -1.3],
-  ];
-  for (const [wx, wz] of wheelOffsets) {
-    const wheel = new THREE.Mesh(wheelGeo, wheelMat);
-    wheel.position.set(wx, -0.22, wz);
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    wheel.add(rim);
-    root.add(wheel);
-  }
 
-  root.add(pivot);
+  const rollingMeshes: THREE.Object3D[] = [];
+  const makeWheel = (name: string) => {
+    const w = new THREE.Mesh(tireGeo, tireMat);
+    w.name = name;
+    const rim = new THREE.Mesh(rimGeo, accentMat);
+    w.add(rim);
+    rollingMeshes.push(w);
+    return w;
+  };
 
-  // Floating marker over Lucas's car so he never loses track of it
+  const wheelFLPivot = new THREE.Group();
+  wheelFLPivot.name = 'wheelFLPivot';
+  wheelFLPivot.position.set(1.06, -0.22, 1.32);
+  wheelFLPivot.add(makeWheel('wheelFL'));
+
+  const wheelFRPivot = new THREE.Group();
+  wheelFRPivot.name = 'wheelFRPivot';
+  wheelFRPivot.position.set(-1.06, -0.22, 1.32);
+  wheelFRPivot.add(makeWheel('wheelFR'));
+
+  const wheelRL = makeWheel('wheelRL');
+  wheelRL.position.set(1.08, -0.22, -1.32);
+  const wheelRR = makeWheel('wheelRR');
+  wheelRR.position.set(-1.08, -0.22, -1.32);
+
+  root.add(wheelFLPivot, wheelFRPivot, wheelRL, wheelRR, pivot);
+
+  // Soft blob shadow pinned to turf height during syncState
+  const shadowGeo = new THREE.PlaneGeometry(3.8, 5.4);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowTex = getBlobShadowTexture();
+  const shadowMat = shadowTex
+    ? new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+      })
+    : new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0.35,
+        depthWrite: false,
+      });
+  const blobShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  blobShadow.name = 'carBlobShadow';
+  blobShadow.position.set(0, -0.61, 0);
+  root.add(blobShadow);
+
+  // Floating indicator over Lucas's car
   if (isHuman) {
-    const markerGeo = new THREE.ConeGeometry(0.48, 0.85, 4);
+    const markerGeo = new THREE.ConeGeometry(0.46, 0.82, 4);
     markerGeo.rotateX(Math.PI);
     const markerMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
     const marker = new THREE.Mesh(markerGeo, markerMat);
     marker.name = 'playerMarker';
-    marker.position.set(0, 2.3, 0);
+    marker.position.set(0, 2.35, 0);
     root.add(marker);
   }
+
+  root.userData.paintMat = paintMat;
+  root.userData.accentMat = accentMat;
+  root.userData.rollingMeshes = rollingMeshes;
+  root.userData.wheelFLPivot = wheelFLPivot;
+  root.userData.wheelFRPivot = wheelFRPivot;
+  root.userData.wheelRollAngle = 0;
 
   return root;
 }
 
-interface ExplosionParticle {
+interface FXParticle {
   mesh: THREE.Mesh;
   vx: number;
   vy: number;
   vz: number;
   life: number;
+  maxLife: number;
+  gravity: number;
 }
 
 interface PadVisual {
@@ -143,75 +285,156 @@ export class SceneRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
   private readonly carMeshes = new Map<string, THREE.Group>();
   private readonly padVisuals = new Map<string, PadVisual>();
   private readonly ballMesh: THREE.Mesh;
+  private readonly ballMat: THREE.MeshStandardMaterial;
   private readonly ballShadowRing: THREE.Mesh;
-  private readonly particles: ExplosionParticle[] = [];
+  private readonly goalShockwave: THREE.Mesh;
+  private readonly particles: FXParticle[] = [];
+  private readonly sparkParticles: FXParticle[] = [];
+  private readonly boostTrailParticles: FXParticle[] = [];
+  private sparkCursor = 0;
+  private trailCursor = 0;
+  private trailSpawnTimer = 0;
+  private shockwaveLife = 0;
   private animTime = 0;
+  private quality: GraphicsQuality = 'high';
+  private humanColors: CarColorOverride = { body: 0x1e90ff, accent: 0x00e5ff };
 
   constructor(private readonly container: HTMLElement) {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x091124);
-    this.scene.fog = new THREE.FogExp2(0x091124, 0.0042);
+    this.scene.background = new THREE.Color(0x071022);
+    this.scene.fog = new THREE.FogExp2(0x071022, 0.0038);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.5, 320);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.5, 360);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
     container.appendChild(this.renderer.domElement);
+
+    // Optional postprocessing Bloom (Level 2)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.38,
+      0.34,
+      0.8,
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     this.setupLights();
     this.buildStadiumVisuals();
 
-    // Ball with crisp high-contrast procedural texture
-    const ballGeo = new THREE.SphereGeometry(BALL.radius, 24, 24);
-    const ballMat = new THREE.MeshStandardMaterial({
+    // Metallic hexagonal Rocket League ball with team LED glow
+    const ballGeo = new THREE.SphereGeometry(BALL.radius, 28, 24);
+    this.ballMat = new THREE.MeshStandardMaterial({
       map: this.createBallTexture(),
-      metalness: 0.35,
-      roughness: 0.28,
+      emissive: new THREE.Color(0x2a4f6e),
+      emissiveIntensity: 0.32,
+      metalness: 0.55,
+      roughness: 0.24,
     });
-    this.ballMesh = new THREE.Mesh(ballGeo, ballMat);
+    this.ballMesh = new THREE.Mesh(ballGeo, this.ballMat);
     this.scene.add(this.ballMesh);
 
     // Ground target ring beneath ball for depth perception in 3D
-    const ringGeo = new THREE.RingGeometry(BALL.radius * 0.65, BALL.radius * 1.05, 32);
+    const ringGeo = new THREE.RingGeometry(BALL.radius * 0.62, BALL.radius * 1.08, 32);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.5,
       depthWrite: false,
     });
     this.ballShadowRing = new THREE.Mesh(ringGeo, ringMat);
     this.ballShadowRing.position.y = 0.05;
     this.scene.add(this.ballShadowRing);
 
-    this.initParticlePool();
+    // Shockwave ring/sphere for goal explosions
+    const waveGeo = new THREE.SphereGeometry(1.5, 20, 14);
+    const waveMat = new THREE.MeshBasicMaterial({
+      color: 0x00e5ff,
+      transparent: true,
+      opacity: 0,
+      wireframe: false,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.goalShockwave = new THREE.Mesh(waveGeo, waveMat);
+    this.goalShockwave.visible = false;
+    this.scene.add(this.goalShockwave);
+
+    this.initParticlePools();
+  }
+
+  setGraphicsQuality(quality: GraphicsQuality): void {
+    this.quality = quality;
+    const dpr = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : 1.25);
+    this.renderer.setPixelRatio(dpr);
+    this.bloomPass.enabled = quality === 'high';
+  }
+
+  setHumanCarColor(bodyHex: number, accentHex: number): void {
+    this.humanColors = { body: bodyHex, accent: accentHex };
+    const mesh = this.carMeshes.get('blue-0');
+    if (mesh) {
+      const paintMat = mesh.userData.paintMat as THREE.MeshStandardMaterial | undefined;
+      const accentMat = mesh.userData.accentMat as THREE.MeshStandardMaterial | undefined;
+      if (paintMat) paintMat.color.setHex(bodyHex);
+      if (accentMat) {
+        accentMat.color.setHex(accentHex);
+        accentMat.emissive.setHex(accentHex);
+      }
+    }
+  }
+
+  setLastBallTouchTeam(team: Team | null): void {
+    if (team === 'blue') {
+      this.ballMat.emissive.setHex(0x0099ff);
+      this.ballMat.emissiveIntensity = 0.55;
+      (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+    } else if (team === 'orange') {
+      this.ballMat.emissive.setHex(0xff7a18);
+      this.ballMat.emissiveIntensity = 0.55;
+      (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0xffa94d);
+    } else {
+      this.ballMat.emissive.setHex(0x2a4f6e);
+      this.ballMat.emissiveIntensity = 0.3;
+      (this.ballShadowRing.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
+    }
   }
 
   private setupLights(): void {
-    const hemi = new THREE.HemisphereLight(0xd9f2ff, 0x1b3a2c, 1.05);
+    const hemi = new THREE.HemisphereLight(0xe4f5ff, 0x133024, 1.1);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffffff, 1.25);
-    sun.position.set(22, 48, 18);
+    const sun = new THREE.DirectionalLight(0xffffff, 1.35);
+    sun.position.set(22, 52, 18);
     this.scene.add(sun);
 
-    const blueLight = new THREE.PointLight(0x1e90ff, 120, 75);
+    const rim = new THREE.DirectionalLight(0x8be9fd, 0.45);
+    rim.position.set(-28, 30, -34);
+    this.scene.add(rim);
+
+    const blueLight = new THREE.PointLight(0x1e90ff, 140, 80);
     blueLight.position.set(0, 12, -ARENA.halfLength + 4);
     this.scene.add(blueLight);
 
-    const orangeLight = new THREE.PointLight(0xff7a18, 120, 75);
+    const orangeLight = new THREE.PointLight(0xff7a18, 140, 80);
     orangeLight.position.set(0, 12, ARENA.halfLength - 4);
     this.scene.add(orangeLight);
   }
@@ -222,48 +445,104 @@ export class SceneRenderer {
     canvas.height = 1024;
     const ctx = canvas.getContext('2d')!;
 
-    // Alternating turf stripes
+    // Rich alternating turf stripes
     const stripes = 14;
     const stripeH = canvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#1b6e3f' : '#165e35';
+      ctx.fillStyle = i % 2 === 0 ? '#1b7341' : '#145e34';
       ctx.fillRect(0, i * stripeH, canvas.width, stripeH + 1);
+    }
+
+    // Subtle micro grass texture grain
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+    for (let i = 0; i < 650; i++) {
+      const gx = (i * 73) % canvas.width;
+      const gy = (i * 197) % canvas.height;
+      ctx.fillRect(gx, gy, 3, 6);
     }
 
     // Subtle team half tints
     const blueGrad = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.48);
-    blueGrad.addColorStop(0, 'rgba(30, 144, 255, 0.25)');
+    blueGrad.addColorStop(0, 'rgba(30, 144, 255, 0.3)');
     blueGrad.addColorStop(1, 'rgba(30, 144, 255, 0)');
     ctx.fillStyle = blueGrad;
     ctx.fillRect(0, 0, canvas.width, canvas.height * 0.48);
 
     const orangeGrad = ctx.createLinearGradient(0, canvas.height, 0, canvas.height * 0.52);
-    orangeGrad.addColorStop(0, 'rgba(255, 122, 24, 0.25)');
+    orangeGrad.addColorStop(0, 'rgba(255, 122, 24, 0.3)');
     orangeGrad.addColorStop(1, 'rgba(255, 122, 24, 0)');
     ctx.fillStyle = orangeGrad;
     ctx.fillRect(0, canvas.height * 0.52, canvas.width, canvas.height * 0.48);
 
     // Crisp pitch markings
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.lineWidth = 6;
     ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
 
-    // Halfway line & center circle
     ctx.beginPath();
     ctx.moveTo(14, canvas.height / 2);
     ctx.lineTo(canvas.width - 14, canvas.height / 2);
     ctx.stroke();
 
+    // Center circle glow
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.beginPath();
     ctx.arc(canvas.width / 2, canvas.height / 2, 74, 0, Math.PI * 2);
     ctx.stroke();
 
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.beginPath();
+    ctx.arc(canvas.width / 2, canvas.height / 2, 10, 0, Math.PI * 2);
+    ctx.fill();
+
     // Penalty boxes
-    ctx.strokeRect(canvas.width / 2 - 110, 14, 220, 125);
-    ctx.strokeRect(canvas.width / 2 - 110, canvas.height - 139, 220, 125);
+    ctx.strokeStyle = 'rgba(130, 210, 255, 0.92)';
+    ctx.strokeRect(canvas.width / 2 - 115, 14, 230, 128);
+    ctx.strokeStyle = 'rgba(255, 185, 110, 0.92)';
+    ctx.strokeRect(canvas.width / 2 - 115, canvas.height - 142, 230, 128);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  private createHexWallTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 256, 256);
+
+    ctx.fillStyle = 'rgba(30, 110, 220, 0.08)';
+    ctx.fillRect(0, 0, 256, 256);
+
+    ctx.strokeStyle = 'rgba(110, 215, 255, 0.55)';
+    ctx.lineWidth = 3;
+
+    const r = 32;
+    const h = Math.sqrt(3) * r;
+    for (let row = -1; row < 6; row++) {
+      for (let col = -1; col < 6; col++) {
+        const cx = col * r * 1.5;
+        const cy = row * h + (col % 2 === 0 ? 0 : h / 2);
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI / 3) * i;
+          const x = cx + r * Math.cos(ang);
+          const y = cy + r * Math.sin(ang);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 1.5);
     return tex;
   }
 
@@ -272,25 +551,42 @@ export class SceneRenderer {
     canvas.width = 512;
     canvas.height = 256;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#e8f1f8';
+
+    ctx.fillStyle = '#d7e3ee';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    // Metallic hexagonal panel pattern
+    ctx.strokeStyle = '#182436';
+    ctx.lineWidth = 7;
+    const r = 28;
+    const h = Math.sqrt(3) * r;
+    for (let row = -1; row < 7; row++) {
+      for (let col = -1; col < 14; col++) {
+        const cx = col * r * 1.5;
+        const cy = row * h + (col % 2 === 0 ? 0 : h / 2);
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI / 3) * i;
+          const x = cx + r * Math.cos(ang);
+          const y = cy + r * Math.sin(ang);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        if ((row + col) % 3 === 0) {
+          ctx.fillStyle = '#334155';
+          ctx.fill();
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Glowing equator band
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, canvas.height / 2 - 9, canvas.width, 18);
     ctx.strokeStyle = '#0e1726';
-    ctx.lineWidth = 10;
-    for (let x = 0; x < canvas.width; x += 64) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#00d4ff';
-    for (let i = 0; i < 8; i++) {
-      ctx.beginPath();
-      ctx.arc(i * 64 + 32, (i % 2 === 0 ? 0.32 : 0.68) * canvas.height, 20, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = '#132035';
-    ctx.fillRect(0, canvas.height / 2 - 8, canvas.width, 16);
+    ctx.lineWidth = 5;
+    ctx.strokeRect(0, canvas.height / 2 - 9, canvas.width, 18);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -310,17 +606,19 @@ export class SceneRenderer {
     floorGeo.rotateX(-Math.PI / 2);
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.createPitchTexture(),
-      roughness: 0.78,
-      metalness: 0.08,
+      roughness: 0.72,
+      metalness: 0.1,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     this.scene.add(floor);
 
-    // Translucent neon arena walls (never block camera sightlines)
+    // Translucent hex-grid walls
+    const hexTex = this.createHexWallTexture();
     const wallMat = new THREE.MeshBasicMaterial({
-      color: 0x3b82f6,
+      map: hexTex,
+      color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -332,24 +630,29 @@ export class SceneRenderer {
     rightWall.position.x = hw;
     this.scene.add(leftWall, rightWall);
 
-    // Neon rim rails along sides
-    const railGeo = new THREE.BoxGeometry(0.45, 0.45, ARENA.length);
+    // Top & bottom neon perimeter rails
+    const railGeo = new THREE.BoxGeometry(0.55, 0.55, ARENA.length);
     const blueRailMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff });
     const orangeRailMat = new THREE.MeshBasicMaterial({ color: 0xff9f1c });
     const leftRail = new THREE.Mesh(railGeo, blueRailMat);
-    leftRail.position.set(-hw, 0.45, 0);
+    leftRail.position.set(-hw, 0.5, 0);
     const rightRail = new THREE.Mesh(railGeo, orangeRailMat);
-    rightRail.position.set(hw, 0.45, 0);
-    this.scene.add(leftRail, rightRail);
+    rightRail.position.set(hw, 0.5, 0);
+    const topLeftRail = new THREE.Mesh(railGeo, blueRailMat);
+    topLeftRail.position.set(-hw, h, 0);
+    const topRightRail = new THREE.Mesh(railGeo, orangeRailMat);
+    topRightRail.position.set(hw, h, 0);
+    this.scene.add(leftRail, rightRail, topLeftRail, topRightRail);
 
     // Visual 45-degree corner chamfers matching physics colliders
     const c = ARENA.cornerChamfer;
     const cornerLen = Math.hypot(c, c);
     const cornerGeo = new THREE.PlaneGeometry(cornerLen, h);
     const cornerMat = new THREE.MeshBasicMaterial({
+      map: hexTex,
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.38,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -373,7 +676,7 @@ export class SceneRenderer {
     const rampMat = new THREE.MeshBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.24,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -387,19 +690,63 @@ export class SceneRenderer {
     rightRamp.position.set(hw - fc / 2, fc / 2, 0);
     this.scene.add(leftRamp, rightRamp);
 
+    // Overhead DFH-style structural dome ribs
+    const archMat = new THREE.MeshStandardMaterial({
+      color: 0x1e2e4f,
+      metalness: 0.65,
+      roughness: 0.35,
+    });
+    const archGeo = new THREE.TorusGeometry(hw + 1, 0.55, 6, 36, Math.PI);
+    for (let z = -42; z <= 42; z += 21) {
+      const arch = new THREE.Mesh(archGeo, archMat);
+      arch.position.set(0, h - 1.5, z);
+      this.scene.add(arch);
+    }
+
+    // Stadium stepped bleachers & InstancedMesh crowd lights (1 draw call!)
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x101c35, roughness: 0.8 });
+    for (const sx of [-1, 1]) {
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(10, 8, ARENA.length + 14), standMat);
+      stand.position.set(sx * (hw + 9), 4, 0);
+      this.scene.add(stand);
+    }
+    const crowdGeo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+    const crowdMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const crowdCount = 220;
+    const crowd = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdCount);
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    for (let i = 0; i < crowdCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const zPos = ((i * 19.3) % (ARENA.length - 6)) - (ARENA.length - 6) / 2;
+      const tier = Math.floor((i / 2) % 4);
+      dummy.position.set(side * (hw + 5.2 + tier * 2.1), 2.5 + tier * 2.1, zPos);
+      dummy.updateMatrix();
+      crowd.setMatrixAt(i, dummy.matrix);
+      const isBlueSide = zPos < 0;
+      color.setHex(
+        Math.random() > 0.25 ? (isBlueSide ? 0x38bdf8 : 0xffa94d) : 0xffffff,
+      );
+      crowd.setColorAt(i, color);
+    }
+    crowd.instanceMatrix.needsUpdate = true;
+    if (crowd.instanceColor) crowd.instanceColor.needsUpdate = true;
+    this.scene.add(crowd);
+
     // Goal frames & translucent back nets
     for (const team of ['blue', 'orange'] as Team[]) {
       const sign = team === 'blue' ? -1 : 1;
-      const color = team === 'blue' ? 0x1e90ff : 0xff7a18;
+      const teamColor = team === 'blue' ? 0x1e90ff : 0xff7a18;
       const postMat = new THREE.MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity: 0.65,
+        color: teamColor,
+        emissive: teamColor,
+        emissiveIntensity: 0.95,
       });
       const netMat = new THREE.MeshBasicMaterial({
-        color,
+        map: hexTex,
+        color: teamColor,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.36,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
@@ -408,17 +755,15 @@ export class SceneRenderer {
       const zBack = sign * (hl + gd);
       const zMid = sign * (hl + gd / 2);
 
-      // Left/right front posts and crossbar
-      const postGeo = new THREE.BoxGeometry(0.7, gh, 0.7);
+      const postGeo = new THREE.BoxGeometry(0.8, gh, 0.8);
       const postL = new THREE.Mesh(postGeo, postMat);
       postL.position.set(-ghw, gh / 2, zFront);
       const postR = new THREE.Mesh(postGeo, postMat);
       postR.position.set(ghw, gh / 2, zFront);
-      const crossbar = new THREE.Mesh(new THREE.BoxGeometry(ghw * 2 + 0.7, 0.7, 0.7), postMat);
+      const crossbar = new THREE.Mesh(new THREE.BoxGeometry(ghw * 2 + 0.8, 0.8, 0.8), postMat);
       crossbar.position.set(0, gh, zFront);
       this.scene.add(postL, postR, crossbar);
 
-      // Glowing back net & goal floor
       const backNet = new THREE.Mesh(new THREE.PlaneGeometry(ghw * 2, gh), netMat);
       backNet.position.set(0, gh / 2, zBack);
       const goalFloor = new THREE.Mesh(new THREE.PlaneGeometry(ghw * 2, gd), netMat);
@@ -426,7 +771,6 @@ export class SceneRenderer {
       goalFloor.position.set(0, 0.04, zMid);
       this.scene.add(backNet, goalFloor);
 
-      // Side back-wall translucent panels
       const wingW = hw - ghw;
       const wingGeo = new THREE.PlaneGeometry(wingW, h);
       const wingL = new THREE.Mesh(wingGeo, wallMat);
@@ -436,29 +780,69 @@ export class SceneRenderer {
       this.scene.add(wingL, wingR);
     }
 
-    // Subtle stadium floodlight pillars outside corners
-    const pillarGeo = new THREE.BoxGeometry(2, 26, 2);
+    // Floodlight towers + subtle volumetric light cones
+    const pillarGeo = new THREE.BoxGeometry(2.2, 30, 2.2);
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1a2640, roughness: 0.6 });
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xe6f6ff });
+    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xf0fbff });
+    const coneGeo = new THREE.ConeGeometry(16, 44, 16, 1, true);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: 0xdff6ff,
+      transparent: true,
+      opacity: 0.04,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-        pillar.position.set(sx * (hw + 5), 13, sz * (hl + 5));
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(5, 1.8, 2.5), bulbMat);
-        bulb.position.set(sx * (hw + 4), 25.5, sz * (hl + 4));
-        this.scene.add(pillar, bulb);
+        pillar.position.set(sx * (hw + 6), 15, sz * (hl + 6));
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2.0, 2.6), bulbMat);
+        bulb.position.set(sx * (hw + 5), 29.5, sz * (hl + 5));
+        const beam = new THREE.Mesh(coneGeo, coneMat);
+        beam.position.set(sx * (hw - 8), 16, sz * (hl - 10));
+        beam.lookAt(0, 0, 0);
+        beam.rotateX(Math.PI / 2);
+        this.scene.add(pillar, bulb, beam);
       }
     }
   }
 
-  private initParticlePool(): void {
-    const geo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+  private initParticlePools(): void {
+    const expGeo = new THREE.BoxGeometry(0.95, 0.95, 0.95);
     for (let i = 0; i < 60; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const mesh = new THREE.Mesh(geo, mat);
+      const mesh = new THREE.Mesh(expGeo, mat);
       mesh.visible = false;
       this.scene.add(mesh);
-      this.particles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0 });
+      this.particles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1.5, gravity: 22 });
+    }
+
+    const sparkGeo = new THREE.BoxGeometry(0.32, 0.32, 0.85);
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffe066,
+        blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.sparkParticles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.45, gravity: 18 });
+    }
+
+    const trailGeo = new THREE.SphereGeometry(0.36, 6, 6);
+    for (let i = 0; i < 42; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffb703,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(trailGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.boostTrailParticles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, gravity: -3 });
     }
   }
 
@@ -469,29 +853,29 @@ export class SceneRenderer {
     const group = new THREE.Group();
     group.position.set(pad.x, 0.08, pad.z);
 
-    const ringRadius = pad.isBig ? 1.65 : 0.95;
-    const ringGeo = new THREE.RingGeometry(ringRadius * 0.55, ringRadius, 20);
+    const ringRadius = pad.isBig ? 1.7 : 0.98;
+    const ringGeo = new THREE.RingGeometry(ringRadius * 0.55, ringRadius, 24);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffc83d,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       side: THREE.DoubleSide,
     });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     group.add(ring);
 
     const orbGeo = pad.isBig
-      ? new THREE.OctahedronGeometry(0.9, 0)
+      ? new THREE.OctahedronGeometry(0.92, 0)
       : new THREE.SphereGeometry(0.42, 10, 10);
     const orbMat = new THREE.MeshStandardMaterial({
       color: 0xffd166,
-      emissive: 0xff9f1c,
-      emissiveIntensity: 0.9,
-      roughness: 0.2,
+      emissive: 0xffa200,
+      emissiveIntensity: 1.15,
+      roughness: 0.18,
     });
     const orb = new THREE.Mesh(orbGeo, orbMat);
-    orb.position.y = pad.isBig ? 1.25 : 0.55;
+    orb.position.y = pad.isBig ? 1.28 : 0.55;
     group.add(orb);
 
     this.scene.add(group);
@@ -500,25 +884,91 @@ export class SceneRenderer {
     return vis;
   }
 
+  triggerBallHitSparks(pos: Vec3, team: Team): void {
+    const color = team === 'blue' ? 0x5cc8ff : 0xffb347;
+    for (let i = 0; i < 10; i++) {
+      const p = this.sparkParticles[this.sparkCursor % this.sparkParticles.length];
+      this.sparkCursor += 1;
+      p.mesh.position.set(pos.x, pos.y, pos.z);
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(i % 2 === 0 ? color : 0xffffff);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 18;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = 4 + Math.random() * 12;
+      p.vz = Math.sin(ang) * spd;
+      p.life = 0.3 + Math.random() * 0.2;
+      p.maxLife = p.life;
+      p.mesh.visible = true;
+    }
+  }
+
   triggerGoalExplosionFX(scoringTeam: Team): void {
     const originZ = scoringTeam === 'blue' ? ARENA.halfLength + 1 : -ARENA.halfLength - 1;
     const color = scoringTeam === 'blue' ? 0x00e5ff : 0xff9f1c;
     const dirZ = scoringTeam === 'blue' ? -1 : 1;
 
+    this.goalShockwave.position.set(0, 2.5, originZ);
+    this.goalShockwave.scale.setScalar(1);
+    (this.goalShockwave.material as THREE.MeshBasicMaterial).color.setHex(color);
+    (this.goalShockwave.material as THREE.MeshBasicMaterial).opacity = 0.65;
+    this.goalShockwave.visible = true;
+    this.shockwaveLife = 0.85;
+
     for (const p of this.particles) {
-      p.mesh.position.set(
-        (Math.random() - 0.5) * 10,
-        1.5 + Math.random() * 4.5,
-        originZ,
-      );
+      p.mesh.position.set((Math.random() - 0.5) * 10, 1.5 + Math.random() * 4.5, originZ);
       (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(
         Math.random() > 0.35 ? color : 0xffffff,
       );
-      p.vx = (Math.random() - 0.5) * 28;
-      p.vy = 8 + Math.random() * 20;
-      p.vz = dirZ * (12 + Math.random() * 28);
+      p.vx = (Math.random() - 0.5) * 32;
+      p.vy = 10 + Math.random() * 22;
+      p.vz = dirZ * (14 + Math.random() * 32);
       p.life = 1.4 + Math.random() * 0.7;
+      p.maxLife = p.life;
       p.mesh.visible = true;
+    }
+  }
+
+  private spawnBoostTrail(car: CarState): void {
+    const p = this.boostTrailParticles[this.trailCursor % this.boostTrailParticles.length];
+    this.trailCursor += 1;
+    const fwdX = Math.sin(car.yaw);
+    const fwdZ = Math.cos(car.yaw);
+    p.mesh.position.set(
+      car.position.x - fwdX * 2.35 + (Math.random() - 0.5) * 0.4,
+      car.position.y + 0.05 + (Math.random() - 0.5) * 0.25,
+      car.position.z - fwdZ * 2.35 + (Math.random() - 0.5) * 0.4,
+    );
+    (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+      Math.random() > 0.4 ? 0xffb703 : 0xff5a00,
+    );
+    p.vx = -fwdX * 3 + (Math.random() - 0.5) * 1.5;
+    p.vy = 0.5 + Math.random() * 1.2;
+    p.vz = -fwdZ * 3 + (Math.random() - 0.5) * 1.5;
+    p.life = 0.28 + Math.random() * 0.14;
+    p.maxLife = p.life;
+    p.mesh.scale.setScalar(1);
+    p.mesh.visible = true;
+  }
+
+  private updatePool(pool: FXParticle[], dt: number, fadeScale: boolean): void {
+    for (const p of pool) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vy -= p.gravity * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      if (fadeScale) {
+        p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
+      } else {
+        p.mesh.rotation.x += 5 * dt;
+        p.mesh.rotation.y += 4 * dt;
+        p.mesh.scale.setScalar(Math.min(1, p.life));
+      }
     }
   }
 
@@ -530,6 +980,9 @@ export class SceneRenderer {
     dt: number,
   ): void {
     this.animTime += dt;
+    this.trailSpawnTimer += dt;
+    const emitTrail = this.trailSpawnTimer >= 0.03;
+    if (emitTrail) this.trailSpawnTimer = 0;
 
     // Sync ball & ground target ring
     this.ballMesh.position.set(ball.position.x, ball.position.y, ball.position.z);
@@ -545,7 +998,11 @@ export class SceneRenderer {
     for (const car of cars) {
       let mesh = this.carMeshes.get(car.id);
       if (!mesh) {
-        mesh = buildCarMeshGroup(car.team, car.isHuman);
+        mesh = buildCarMeshGroup(
+          car.team,
+          car.isHuman,
+          car.isHuman ? this.humanColors : undefined,
+        );
         this.carMeshes.set(car.id, mesh);
         this.scene.add(mesh);
       }
@@ -556,19 +1013,46 @@ export class SceneRenderer {
       const pivot = mesh.getObjectByName('bodyPivot');
       if (pivot) {
         pivot.rotation.x = car.isFlipping ? car.flipProgress * Math.PI * 2 : 0;
+        pivot.rotation.z = car.isGrounded ? THREE.MathUtils.clamp(-car.steerAngle * 0.09, -0.1, 0.1) : 0;
+      }
+
+      // Spin wheels according to longitudinal speed & steer front pivots
+      const fwdSpeed =
+        car.velocity.x * Math.sin(car.yaw) + car.velocity.z * Math.cos(car.yaw);
+      const nextRoll = (mesh.userData.wheelRollAngle as number) + (fwdSpeed / 0.47) * dt;
+      mesh.userData.wheelRollAngle = nextRoll;
+      const rolling = mesh.userData.rollingMeshes as THREE.Object3D[] | undefined;
+      if (rolling) {
+        for (const w of rolling) w.rotation.x = nextRoll;
+      }
+      const fl = mesh.userData.wheelFLPivot as THREE.Object3D | undefined;
+      const fr = mesh.userData.wheelFRPivot as THREE.Object3D | undefined;
+      if (fl && fr) {
+        const steerVisual = car.steerAngle * 0.42;
+        fl.rotation.y = steerVisual;
+        fr.rotation.y = steerVisual;
+      }
+
+      // Keep blob shadow anchored to turf surface even during jumps
+      const shadow = mesh.getObjectByName('carBlobShadow');
+      if (shadow) {
+        shadow.position.y = 0.04 - car.position.y;
+        const heightScale = Math.max(0.55, 1 - Math.max(0, car.position.y - 0.65) * 0.08);
+        shadow.scale.setScalar(heightScale);
       }
 
       const flame = mesh.getObjectByName('boostFlame');
       if (flame) {
         flame.visible = car.isBoosting;
         if (car.isBoosting) {
-          flame.scale.set(1, 1, 0.8 + Math.sin(this.animTime * 45) * 0.25);
+          flame.scale.set(1, 1, 0.8 + Math.sin(this.animTime * 48) * 0.28);
+          if (emitTrail) this.spawnBoostTrail(car);
         }
       }
 
       const marker = mesh.getObjectByName('playerMarker');
       if (marker) {
-        marker.position.y = 2.3 + Math.sin(this.animTime * 5) * 0.18;
+        marker.position.y = 2.35 + Math.sin(this.animTime * 5) * 0.18;
       }
     }
 
@@ -576,31 +1060,31 @@ export class SceneRenderer {
     for (const pad of pads) {
       const vis = this.ensurePadVisual(pad);
       vis.orb.visible = pad.active;
-      (vis.ring.material as THREE.MeshBasicMaterial).opacity = pad.active ? 0.9 : 0.2;
+      (vis.ring.material as THREE.MeshBasicMaterial).opacity = pad.active ? 0.92 : 0.2;
       if (pad.active) {
-        vis.orb.rotation.y = this.animTime * 2.4;
-        vis.orb.position.y = (pad.isBig ? 1.25 : 0.55) + Math.sin(this.animTime * 3.5 + pad.x) * 0.16;
+        vis.orb.rotation.y = this.animTime * 2.5;
+        vis.orb.position.y =
+          (pad.isBig ? 1.28 : 0.55) + Math.sin(this.animTime * 3.5 + pad.x) * 0.16;
       }
     }
 
-    // Update explosion particles
-    for (const p of this.particles) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
-        continue;
+    // Goal shockwave expansion
+    if (this.shockwaveLife > 0) {
+      this.shockwaveLife -= dt;
+      if (this.shockwaveLife <= 0) {
+        this.goalShockwave.visible = false;
+      } else {
+        const progress = 1 - this.shockwaveLife / 0.85;
+        this.goalShockwave.scale.setScalar(1 + progress * 22);
+        (this.goalShockwave.material as THREE.MeshBasicMaterial).opacity =
+          0.65 * (1 - progress);
       }
-      p.vy -= 22 * dt;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.mesh.rotation.x += 5 * dt;
-      p.mesh.rotation.y += 4 * dt;
-      p.mesh.scale.setScalar(Math.min(1, p.life));
     }
 
-    // Update camera
+    this.updatePool(this.particles, dt, false);
+    this.updatePool(this.sparkParticles, dt, true);
+    this.updatePool(this.boostTrailParticles, dt, true);
+
     this.camera.position.set(cameraPose.position.x, cameraPose.position.y, cameraPose.position.z);
     this.camera.lookAt(cameraPose.lookAt.x, cameraPose.lookAt.y, cameraPose.lookAt.z);
   }
@@ -611,13 +1095,20 @@ export class SceneRenderer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(w, h);
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.camera);
+    if (this.quality === 'high') {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   dispose(): void {
+    this.composer.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -1,5 +1,7 @@
 export type Team = 'blue' | 'orange';
 
+export type GraphicsQuality = 'high' | 'normal';
+
 export type AIRole = 'STRIKER' | 'SUPPORT' | 'GOALIE';
 
 export type MatchPhase =
@@ -31,6 +33,7 @@ export interface CarState {
   position: Vec3;
   velocity: Vec3;
   yaw: number;
+  steerAngle: number;
   boost: number;
   isGrounded: boolean;
   canFlip: boolean;

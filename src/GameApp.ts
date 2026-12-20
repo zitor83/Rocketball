@@ -1,6 +1,12 @@
 import { BotTeamCoordinator } from './ai/BotAI';
 import { SoundFX } from './audio/SoundFX';
-import { FIXED_DT, KICKOFF_SLOTS, MAX_FRAME_DT, MAX_SUBSTEPS } from './config/constants';
+import {
+  FIXED_DT,
+  getCarColorPreset,
+  KICKOFF_SLOTS,
+  MAX_FRAME_DT,
+  MAX_SUBSTEPS,
+} from './config/constants';
 import { BoostSystem } from './gameplay/BoostSystem';
 import { MatchController } from './gameplay/MatchController';
 import { InputManager } from './input/InputManager';
@@ -8,8 +14,29 @@ import { ArenaWorld } from './physics/ArenaWorld';
 import { CarEntity, registerCarBallImpulses } from './physics/CarPhysics';
 import { CameraRig } from './render/CameraRig';
 import { SceneRenderer } from './render/SceneRenderer';
-import type { MatchSnapshot } from './types/game';
+import type { GraphicsQuality, MatchSnapshot } from './types/game';
 import { HudOverlay } from './ui/HudOverlay';
+
+const STORAGE_COLOR_KEY = 'rocketball_car_color';
+const STORAGE_GFX_KEY = 'rocketball_graphics_quality';
+
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
 
 export class GameApp {
   private readonly arena: ArenaWorld;
@@ -28,6 +55,8 @@ export class GameApp {
   private lastFrameMs = 0;
   private simAccumulator = 0;
   private prevPhase = 'MENU';
+  private graphicsQuality: GraphicsQuality;
+  private menuOrbitAngle = 0;
   private readonly onResizeBound: () => void;
 
   constructor(private readonly root: HTMLElement) {
@@ -45,6 +74,11 @@ export class GameApp {
     this.sfx = new SoundFX();
     this.renderer = new SceneRenderer(canvasWrap);
 
+    const savedColor = getCarColorPreset(readStorage(STORAGE_COLOR_KEY) ?? 'blue');
+    this.graphicsQuality = readStorage(STORAGE_GFX_KEY) === 'normal' ? 'normal' : 'high';
+    this.renderer.setHumanCarColor(savedColor.body, savedColor.accent);
+    this.renderer.setGraphicsQuality(this.graphicsQuality);
+
     this.match = new MatchController(this.arena, this.cars, this.boostSystem, {
       onCountdownTick: (_value, isGo) => {
         this.sfx.playCountdownBeep(isGo);
@@ -58,19 +92,40 @@ export class GameApp {
     registerCarBallImpulses(this.arena, this.cars, (car, intensity) => {
       this.match.recordBallTouch(car);
       this.sfx.playBallHit(intensity);
+      this.renderer.setLastBallTouchTeam(car.team);
+      this.renderer.triggerBallHitSparks(this.arena.ballBody.position, car.team);
     });
 
-    this.hud = new HudOverlay(root, this.input, {
-      onStartMatch: () => this.handleStartMatch(),
-      onRestartMatch: () => this.handleStartMatch(),
-      onToggleCamera: () => this.toggleCamera(),
-      onTogglePause: () => this.togglePause(),
-      onToggleMute: () => {
-        const next = !this.sfx.isMuted();
-        this.sfx.setMuted(next);
-        return next;
+    this.hud = new HudOverlay(
+      root,
+      this.input,
+      {
+        onStartMatch: () => this.handleStartMatch(),
+        onRestartMatch: () => this.handleStartMatch(),
+        onToggleCamera: () => this.toggleCamera(),
+        onTogglePause: () => this.togglePause(),
+        onToggleMute: () => {
+          const next = !this.sfx.isMuted();
+          this.sfx.setMuted(next);
+          return next;
+        },
+        onSelectCarColor: (colorId) => {
+          const preset = getCarColorPreset(colorId);
+          writeStorage(STORAGE_COLOR_KEY, preset.id);
+          this.renderer.setHumanCarColor(preset.body, preset.accent);
+        },
+        onToggleGraphicsQuality: () => {
+          this.graphicsQuality = this.graphicsQuality === 'high' ? 'normal' : 'high';
+          writeStorage(STORAGE_GFX_KEY, this.graphicsQuality);
+          this.renderer.setGraphicsQuality(this.graphicsQuality);
+          return this.graphicsQuality;
+        },
       },
-    });
+      {
+        initialColorId: savedColor.id,
+        initialGraphicsQuality: this.graphicsQuality,
+      },
+    );
 
     this.onResizeBound = () => {
       this.renderer.resize(this.root.clientWidth, this.root.clientHeight);
@@ -122,6 +177,7 @@ export class GameApp {
     this.input.resetAllInputs();
     this.ai.reset();
     this.simAccumulator = 0;
+    this.renderer.setLastBallTouchTeam(null);
     this.match.startMatch();
     this.cameraRig.reset(this.humanCar.yaw);
   }
@@ -160,6 +216,7 @@ export class GameApp {
     const beforeSnap = this.match.getSnapshot();
     if (beforeSnap.phase === 'KICKOFF' && this.prevPhase !== 'KICKOFF') {
       this.ai.reset();
+      this.renderer.setLastBallTouchTeam(null);
     }
     this.prevPhase = beforeSnap.phase;
 
@@ -225,6 +282,7 @@ export class GameApp {
         this.match.update(FIXED_DT);
         if (this.match.getSnapshot().phase === 'KICKOFF' && this.prevPhase !== 'KICKOFF') {
           this.ai.reset();
+          this.renderer.setLastBallTouchTeam(null);
         }
         this.prevPhase = this.match.getSnapshot().phase;
         this.simAccumulator -= FIXED_DT;
@@ -241,12 +299,31 @@ export class GameApp {
     this.sfx.setBoostLoop(this.match.canCarsMove() && !afterSnap.isPaused && humanState.isBoosting);
 
     const ballState = this.arena.getBallState();
-    const cameraPose = this.cameraRig.computePose(
-      humanState,
-      ballState,
-      afterSnap.ballCamEnabled,
-      safeDt,
-    );
+    let cameraPose;
+    if (afterSnap.phase === 'MENU') {
+      // Gentle showroom orbit around Lucas's car so color changes preview live
+      this.menuOrbitAngle += safeDt * 0.45;
+      const dist = 10.5;
+      cameraPose = {
+        position: {
+          x: humanState.position.x + Math.sin(this.menuOrbitAngle) * dist,
+          y: 4.1,
+          z: humanState.position.z + Math.cos(this.menuOrbitAngle) * dist,
+        },
+        lookAt: {
+          x: humanState.position.x,
+          y: 1.1,
+          z: humanState.position.z,
+        },
+      };
+    } else {
+      cameraPose = this.cameraRig.computePose(
+        humanState,
+        ballState,
+        afterSnap.ballCamEnabled,
+        safeDt,
+      );
+    }
 
     this.renderer.syncState(
       this.cars.map((c) => c.getState()),

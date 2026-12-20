@@ -86,6 +86,27 @@ export interface BoostPadDef {
   isBig: boolean;
 }
 
+export interface CarColorPreset {
+  id: string;
+  name: string;
+  body: number;
+  accent: number;
+  swatch: string;
+}
+
+export const CAR_COLOR_PRESETS: readonly CarColorPreset[] = [
+  { id: 'blue', name: 'Azul Turbo', body: 0x1e90ff, accent: 0x00e5ff, swatch: '#1e90ff' },
+  { id: 'gold', name: 'Amarillo Rayo', body: 0xffc400, accent: 0x111827, swatch: '#ffc400' },
+  { id: 'cyan', name: 'Cian Neón', body: 0x00d4ff, accent: 0xffffff, swatch: '#00d4ff' },
+  { id: 'green', name: 'Verde Lima', body: 0x22c55e, accent: 0xbef264, swatch: '#22c55e' },
+  { id: 'purple', name: 'Morado Galaxia', body: 0x9333ea, accent: 0xf472b6, swatch: '#9333ea' },
+  { id: 'crimson', name: 'Rojo Fuego', body: 0xef4444, accent: 0xfacc15, swatch: '#ef4444' },
+];
+
+export function getCarColorPreset(id: string): CarColorPreset {
+  return CAR_COLOR_PRESETS.find((p) => p.id === id) ?? CAR_COLOR_PRESETS[0];
+}
+
 export const BOOST_PAD_LAYOUT: readonly BoostPadDef[] = [
   // 6 big pads (+100, 10s respawn)
   { id: 'big-nw', x: -28, z: -40, isBig: true },

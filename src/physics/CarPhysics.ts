@@ -23,6 +23,7 @@ export class CarEntity {
   boost: number = BOOST.initial;
   role: AIRole = 'SUPPORT';
   yaw = 0;
+  private lastSteer = 0;
 
   private airTime = 0;
   private canFlip = false;
@@ -64,6 +65,7 @@ export class CarEntity {
     this.flipTimer = 0;
     this.isBoosting = false;
     this.isGrounded = true;
+    this.lastSteer = 0;
   }
 
   private computeGrounded(): boolean {
@@ -101,6 +103,7 @@ export class CarEntity {
 
     if (!canMove) {
       this.isBoosting = false;
+      this.lastSteer = 0;
       this.body.velocity.x *= 0.85;
       this.body.velocity.z *= 0.85;
       return;
@@ -108,6 +111,7 @@ export class CarEntity {
 
     const throttle = Math.max(-1, Math.min(1, input.throttle));
     const steer = Math.max(-1, Math.min(1, input.steer));
+    this.lastSteer = steer;
 
     // Boosting
     this.isBoosting = input.boostHeld && this.boost > 0;
@@ -213,6 +217,7 @@ export class CarEntity {
       position: { x: p.x, y: p.y, z: p.z },
       velocity: { x: v.x, y: v.y, z: v.z },
       yaw: this.yaw,
+      steerAngle: this.lastSteer,
       boost: this.boost,
       isGrounded: this.isGrounded,
       canFlip: this.canFlip,
