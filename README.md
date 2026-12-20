@@ -36,3 +36,7 @@ Abre la URL de red local (por ejemplo `http://192.168.1.X:5173`) desde el móvil
 npm test       # Ejecuta todas las pruebas unitarias e integración con Vitest
 npm run build  # Verifica TypeScript (strict) y genera la PWA lista en dist/
 ```
+
+## Créditos de assets 3D
+
+- Modelo de coche deportivo (`public/models/sportscar.glb`): adaptado de *Ferrari 458 Italia* por **vicent091036** (licencia **CC BY 4.0**, incluido en los ejemplos oficiales de [Three.js](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb)).

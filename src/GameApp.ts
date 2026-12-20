@@ -1,6 +1,8 @@
+import * as CANNON from 'cannon-es';
 import { BotTeamCoordinator } from './ai/BotAI';
 import { SoundFX } from './audio/SoundFX';
 import {
+  CAR,
   FIXED_DT,
   getCarColorPreset,
   KICKOFF_SLOTS,
@@ -58,6 +60,7 @@ export class GameApp {
   private prevPhase = 'MENU';
   private graphicsQuality: GraphicsQuality;
   private menuOrbitAngle = 0;
+  private unbindResetJump: (() => void) | null = null;
   private readonly onResizeBound: () => void;
   private readonly onTrainingKeyBound: (e: KeyboardEvent) => void;
 
@@ -148,6 +151,10 @@ export class GameApp {
       }
     };
     window.addEventListener('keydown', this.onTrainingKeyBound);
+
+    this.unbindResetJump = this.input.onReset(() => {
+      this.queuedJump = false;
+    });
   }
 
   private createCars(): CarEntity[] {
@@ -191,10 +198,19 @@ export class GameApp {
   private setBotsActive(active: boolean): void {
     for (const car of this.cars) {
       if (car.isHuman) continue;
-      car.body.collisionResponse = active;
-      if (!active) {
+      if (active) {
+        car.body.type = CANNON.Body.DYNAMIC;
+        car.body.mass = CAR.mass;
+        car.body.updateMassProperties();
+        car.body.collisionResponse = true;
+      } else {
+        car.body.type = CANNON.Body.STATIC;
+        car.body.mass = 0;
+        car.body.updateMassProperties();
+        car.body.collisionResponse = false;
         car.body.position.set(0, -40, 0);
         car.body.velocity.set(0, 0, 0);
+        car.body.angularVelocity.set(0, 0, 0);
       }
     }
   }
@@ -451,6 +467,8 @@ export class GameApp {
     }
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onTrainingKeyBound);
+    this.unbindResetJump?.();
+    this.unbindResetJump = null;
     this.hud.dispose();
     this.input.dispose();
     this.sfx.dispose();

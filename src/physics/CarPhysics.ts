@@ -290,42 +290,45 @@ export function registerCarBallImpulses(
     lastTouchMs.set(car.id, now);
 
     const bp = arena.ballBody.position;
+    const bv = arena.ballBody.velocity;
     const cp = car.body.position;
-    const carSpeed = car.body.velocity.length();
+    const cv = car.body.velocity;
+    const carSpeed = cv.length();
     const isFlipping = car.getState().isFlipping;
-    const isSoftTouch = carSpeed < 6 && !isFlipping;
 
     let dx = bp.x - cp.x;
     let dy = bp.y - cp.y;
     let dz = bp.z - cp.z;
     const dist = Math.hypot(dx, dy, dz) || 1;
-    dx /= dist;
-    dy = dy / dist + (isSoftTouch ? 0.04 : CAR.ballHitUpBias);
-    dz /= dist;
+    const cx = dx / dist;
+    const cy = dy / dist;
+    const cz = dz / dist;
+
+    // Continuous velocity- and angle-dependent impact (no hard step at 6 m/s)
+    const relVx = cv.x - bv.x;
+    const relVy = cv.y - bv.y;
+    const relVz = cv.z - bv.z;
+    const closingSpeed = Math.max(0, relVx * cx + relVy * cy + relVz * cz);
+    const impactSpeed = closingSpeed + carSpeed * 0.08;
+    const t = Math.max(0, Math.min(1, (impactSpeed - 1.5) / 14));
+
+    const upBias = 0.03 + (CAR.ballHitUpBias - 0.03) * t;
+    const keepMomentum = 0.78 - 0.4 * t;
+    const flipMult = isFlipping ? CAR.ballHitFlipMultiplier : 1;
+    const shotSpeed = Math.min(44, (impactSpeed * 1.18 + 0.6) * flipMult);
+
+    dx = cx;
+    dy = cy + upBias;
+    dz = cz;
     const norm = Math.hypot(dx, dy, dz) || 1;
     dx /= norm;
     dy /= norm;
     dz /= norm;
 
-    if (isSoftTouch) {
-      // Soft dribbling touch: no forced 12 m/s clear, preserves existing ball momentum
-      const touchSpeed = carSpeed * 0.85 + 0.8;
-      arena.ballBody.velocity.set(
-        arena.ballBody.velocity.x * 0.7 + dx * touchSpeed,
-        Math.max(arena.ballBody.velocity.y * 0.7, 0) + dy * touchSpeed,
-        arena.ballBody.velocity.z * 0.7 + dz * touchSpeed,
-      );
-      onCarTouchBall?.(car, Math.min(0.45, touchSpeed / 18));
-      return;
-    }
-
-    const flipMult = isFlipping ? CAR.ballHitFlipMultiplier : 1;
-    const shotSpeed = Math.min(44, (carSpeed * 1.15 + 3.5) * flipMult);
-
-    arena.ballBody.velocity.set(
-      arena.ballBody.velocity.x * 0.4 + dx * shotSpeed,
-      Math.max(arena.ballBody.velocity.y * 0.4, 0) + dy * shotSpeed,
-      arena.ballBody.velocity.z * 0.4 + dz * shotSpeed,
+    bv.set(
+      bv.x * keepMomentum + dx * shotSpeed,
+      Math.max(bv.y * keepMomentum, 0) + dy * shotSpeed,
+      bv.z * keepMomentum + dz * shotSpeed,
     );
 
     const intensity = Math.min(1, shotSpeed / 40);
