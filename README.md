@@ -39,4 +39,4 @@ npm run build  # Verifica TypeScript (strict) y genera la PWA lista en dist/
 
 ## Créditos de assets 3D
 
-- Modelo de coche deportivo (`public/models/sportscar.glb`): adaptado de *Ferrari 458 Italia* por **vicent091036** (licencia **CC BY 4.0**, incluido en los ejemplos oficiales de [Three.js](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb)).
+- Modelo de coche deportivo (`public/models/sportscar.glb`): adaptado de *Ferrari 458 Italia* por **vicent091036** (licencia **CC BY 4.0**, incluido en los ejemplos oficiales de [Three.js](https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb)). La copia incluida está diezmada para móvil con `npm run optimize:car` (ver `scripts/optimize-car.mjs`): de ~359.000 a ~35.000 triángulos y de 1,68 MB a ~0,38 MB, conservando nombres de piezas/materiales y el crédito original. Ejecutar el script una sola vez sobre el modelo original, no sobre el ya optimizado.

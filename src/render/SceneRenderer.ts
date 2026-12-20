@@ -9,6 +9,8 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { ARENA, BALL } from '../config/constants';
 import type { BallState, BoostPadState, CarState, GraphicsQuality, Team, Vec3 } from '../types/game';
 import type { CameraPose } from './CameraRig';
+import { AdaptiveQualityController, settingsForLevel } from './AdaptiveQuality';
+import { applyWheelRoll, disposeCarMeshGroup, prepareGlbWheels } from './carWheels';
 
 export interface CarColorOverride {
   body: number;
@@ -71,6 +73,8 @@ let cachedOctaneGeo: THREE.ExtrudeGeometry | null = null;
 function getOctaneGeometry(): THREE.ExtrudeGeometry {
   if (!cachedOctaneGeo) {
     cachedOctaneGeo = createOctaneBodyGeometry();
+    // Shared by every procedural car: disposeCarMeshGroup must not free it.
+    cachedOctaneGeo.userData.sharedGeometry = true;
   }
   return cachedOctaneGeo;
 }
@@ -269,6 +273,7 @@ export function buildCarMeshGroup(
   root.userData.wheelFLPivot = wheelFLPivot;
   root.userData.wheelFRPivot = wheelFRPivot;
   root.userData.wheelRollAngle = 0;
+  root.userData.steerSign = 1;
 
   return root;
 }
@@ -318,7 +323,9 @@ export class SceneRenderer {
   private shakeLife = 0;
   private currentFov = 62;
   private animTime = 0;
-  private quality: GraphicsQuality = 'high';
+  private readonly adaptiveQuality = new AdaptiveQualityController('high');
+  private bloomEnabled = true;
+  private shadowsEnabled = true;
   private humanColors: CarColorOverride = { body: 0x1e90ff, accent: 0x00e5ff };
 
   constructor(private readonly container: HTMLElement) {
@@ -457,6 +464,7 @@ export class SceneRenderer {
           nextMesh.rotation.copy(oldMesh.rotation);
           nextMesh.visible = oldMesh.visible;
           this.scene.remove(oldMesh);
+          disposeCarMeshGroup(oldMesh);
           this.scene.add(nextMesh);
           this.carMeshes.set(id, nextMesh);
         }
@@ -502,19 +510,25 @@ export class SceneRenderer {
     pivot.name = 'bodyPivot';
 
     const cloned = this.glbCarTemplate.clone(true);
-    const rollingMeshes: THREE.Object3D[] = [];
+    // Store wheel base orientations and wrap front wheels in steering pivots
+    const { rollingMeshes, wheelFLPivot, wheelFRPivot } = prepareGlbWheels(cloned);
+
+    // Only the big silhouette pieces cast shadows; interior/detail meshes
+    // would double their cost in the shadow pass for an invisible gain.
+    const shadowCasters = new Set([
+      'body',
+      'glass',
+      'plastic_gray',
+      'chrome',
+      'carbon_fibre_trim',
+      'carbon fibre',
+      'wheel',
+      'tire',
+    ]);
 
     cloned.traverse((obj) => {
-      if (
-        obj.name === 'wheel_fl' ||
-        obj.name === 'wheel_fr' ||
-        obj.name === 'wheel_rl' ||
-        obj.name === 'wheel_rr'
-      ) {
-        rollingMeshes.push(obj);
-      }
       if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
+        obj.castShadow = shadowCasters.has(obj.name) || obj.name.startsWith('rim_');
         obj.receiveShadow = false;
         const n = obj.name.toLowerCase();
         const matName =
@@ -587,28 +601,64 @@ export class SceneRenderer {
     root.userData.paintMat = paintMat;
     root.userData.accentMat = accentMat;
     root.userData.rollingMeshes = rollingMeshes;
+    root.userData.wheelFLPivot = wheelFLPivot;
+    root.userData.wheelFRPivot = wheelFRPivot;
     root.userData.wheelRollAngle = 0;
     root.userData.isGlbModel = true;
+    // Rotating around Y commutes with model.rotation.y = Math.PI (+Y still points up),
+    // so front steering pivots keep the same positive sign as car.yaw.
+    root.userData.steerSign = 1;
 
     return root;
   }
 
   setGraphicsQuality(quality: GraphicsQuality): void {
-    this.quality = quality;
-    const isHigh = quality === 'high';
-    const dpr = Math.min(window.devicePixelRatio || 1, isHigh ? 1.5 : 1.25);
+    // A manual change is the new ceiling: adaptive quality restarts from it
+    // and can only shed load below it, never climb above it.
+    this.adaptiveQuality.reset(quality, performance.now());
+    this.applyQualitySettings();
+  }
+
+  /** Feeds the adaptive-quality monitor one real frame duration. */
+  noteFrameTime(frameMs: number, nowMs: number = performance.now()): void {
+    if (this.adaptiveQuality.update(frameMs, nowMs)) {
+      this.applyQualitySettings();
+    }
+  }
+
+  private applyQualitySettings(): void {
+    const settings = settingsForLevel(this.adaptiveQuality.level);
+    const dpr = Math.min(window.devicePixelRatio || 1, settings.dprCap);
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = isHigh;
-    this.renderer.shadowMap.needsUpdate = true;
-    this.sunLight.castShadow = isHigh;
-    this.floorMat.needsUpdate = true;
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(w, h);
     this.bloomPass.setSize(w, h);
-    this.bloomPass.enabled = isHigh;
+    this.bloomPass.enabled = settings.bloom;
+    this.bloomEnabled = settings.bloom;
+
+    if (this.sunLight.shadow.mapSize.x !== settings.shadowMapSize) {
+      this.sunLight.shadow.mapSize.set(settings.shadowMapSize, settings.shadowMapSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+
+    if (settings.shadows !== this.shadowsEnabled) {
+      this.shadowsEnabled = settings.shadows;
+      this.renderer.shadowMap.enabled = settings.shadows;
+      this.sunLight.castShadow = settings.shadows;
+      // Toggling shadow maps changes every lit material's shader program;
+      // without needsUpdate the change may not show until reload.
+      this.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const material of materials) material.needsUpdate = true;
+        }
+      });
+    }
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   setHumanCarColor(bodyHex: number, accentHex: number): void {
@@ -648,7 +698,7 @@ export class SceneRenderer {
     const sun = new THREE.DirectionalLight(0xfff8ed, 1.45);
     sun.position.set(24, 56, 20);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 140;
     sun.shadow.camera.left = -56;
@@ -656,6 +706,7 @@ export class SceneRenderer {
     sun.shadow.camera.top = 62;
     sun.shadow.camera.bottom = -62;
     sun.shadow.bias = -0.0008;
+    sun.shadow.normalBias = 0.02;
     this.scene.add(sun);
 
     const rim = new THREE.DirectionalLight(0x7fd8ff, 0.65);
@@ -1449,20 +1500,22 @@ export class SceneRenderer {
       mesh.userData.wheelRollAngle = nextRoll;
       const rolling = mesh.userData.rollingMeshes as THREE.Object3D[] | undefined;
       if (rolling) {
-        for (const w of rolling) w.rotation.x = nextRoll;
+        // GLB wheels compose roll over their stored base orientation
+        for (const w of rolling) applyWheelRoll(w, nextRoll);
       }
       const fl = mesh.userData.wheelFLPivot as THREE.Object3D | undefined;
       const fr = mesh.userData.wheelFRPivot as THREE.Object3D | undefined;
       if (fl && fr) {
-        const steerVisual = car.steerAngle * 0.42;
+        const steerVisual = car.steerAngle * 0.42 * ((mesh.userData.steerSign as number) ?? 1);
         fl.rotation.y = steerVisual;
         fr.rotation.y = steerVisual;
       }
 
-      // Show blob shadow only in Normal quality (High quality uses real PCF soft shadows)
+      // Blob shadow stands in whenever real shadows are off (manual Normal
+      // quality or adaptive quality having shed them under load)
       const shadow = mesh.getObjectByName('carBlobShadow');
       if (shadow) {
-        shadow.visible = this.quality === 'normal';
+        shadow.visible = !this.shadowsEnabled;
         if (shadow.visible) {
           shadow.position.y = 0.04 - car.position.y;
           const heightScale = Math.max(0.55, 1 - Math.max(0, car.position.y - 0.65) * 0.08);
@@ -1550,7 +1603,7 @@ export class SceneRenderer {
   }
 
   render(): void {
-    if (this.quality === 'high') {
+    if (this.bloomEnabled) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);

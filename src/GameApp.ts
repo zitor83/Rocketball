@@ -452,7 +452,10 @@ export class GameApp {
   start(): void {
     this.lastFrameMs = performance.now();
     const loop = (nowMs: number) => {
-      const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+      const frameMs = nowMs - this.lastFrameMs;
+      // Adaptive quality needs the real frame time, not the capped sim dt
+      this.renderer.noteFrameTime(frameMs, nowMs);
+      const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, frameMs / 1000));
       this.lastFrameMs = nowMs;
       this.tickSimulation(dt);
       this.rafId = window.requestAnimationFrame(loop);

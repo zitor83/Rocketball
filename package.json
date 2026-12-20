@@ -8,15 +8,22 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "optimize:car": "node scripts/optimize-car.mjs"
   },
   "dependencies": {
     "cannon-es": "^0.20.0",
     "three": "^0.172.0"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.2.1",
+    "@gltf-transform/extensions": "^4.2.1",
+    "@gltf-transform/functions": "^4.2.1",
+    "@types/node": "^22.20.8",
     "@types/three": "^0.172.0",
+    "draco3dgltf": "^1.5.7",
     "jsdom": "^25.0.1",
+    "meshoptimizer": "^0.22.0",
     "typescript": "^5.7.3",
     "vite": "^6.0.7",
     "vite-plugin-pwa": "^0.21.1",
